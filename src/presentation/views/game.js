@@ -6,6 +6,8 @@ export function renderGameView({ state, player, demo, notice, winner, secondsLef
   const leftPlayerName = state.players?.[state.left_player] || "Un jugador";
   const finishText = state.finish_reason === "time"
     ? "Se ha acabado el tiempo."
+    : state.finish_reason === "board_full"
+      ? "Se han rellenado todas las casillas."
     : state.left_player
       ? `${leftPlayerName} se ha retirado.`
       : "La partida ha finalizado.";

@@ -53,3 +53,10 @@ export function getWinner(scores) {
 export function isGameOver(endsAt, now = Date.now()) {
   return now >= endsAt;
 }
+
+/** Indica si todas las casillas del tablero tienen propietario. */
+export function isBoardFull(board) {
+  return Array.isArray(board)
+    && board.length === SIZE * SIZE
+    && board.every(cell => cell.owner === 1 || cell.owner === 2);
+}

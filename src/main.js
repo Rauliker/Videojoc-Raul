@@ -1,5 +1,5 @@
 import "./style.css";
-import { createBoard, captureCell, getWinner, isGameOver, DURATION_SECONDS } from "./domain/game.js";
+import { createBoard, captureCell, getWinner, isGameOver, isBoardFull, DURATION_SECONDS } from "./domain/game.js";
 import * as db from "./infrastructure/supabase/index.js";
 import { createConfirmAction } from "./presentation/confirm-dialog.js";
 import { escapeHtml } from "./presentation/escape-html.js";
@@ -322,13 +322,18 @@ function renderGame(player, demo) {
         state = incoming.state;
         currentMatch = { ...currentMatch, ...incoming.state };
         scorePulseUntil = Date.now() + 600;
-        notice = incoming.state.finish_reason === "time" ? "El temps s'ha acabat. Resultat final:" : "El rival ha sortit. Partida finalitzada:";
+        notice = incoming.state.finish_reason === "time"
+          ? "El temps s'ha acabat. Resultat final:"
+          : incoming.state.finish_reason === "board_full"
+            ? "S'han omplert totes les caselles. Resultat final:"
+            : "El rival ha sortit. Partida finalitzada:";
         renderGame(currentPlayer, currentDemo);
       } else if (incoming?.state && incoming.state.version > state.version) {
         state = incoming.state;
         currentMatch = { ...currentMatch, ...incoming.state };
         notice = "El rival ha actualitzat la partida.";
-        renderGame(currentPlayer, currentDemo);
+        if (isBoardFull(state.board)) finishMatch("board_full");
+        else renderGame(currentPlayer, currentDemo);
       }
     }, token(), presenceKey, currentPlayer);
   }
@@ -367,7 +372,11 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
   }
   clearInterval(timerId);
   if (renderResult) {
-    notice = reason === "time" ? "S'ha acabat el temps. Resultat final:" : "Partida finalitzada perquè un jugador ha sortit.";
+    notice = reason === "time"
+      ? "S'ha acabat el temps. Resultat final:"
+      : reason === "board_full"
+        ? "S'han omplert totes les caselles. Resultat final:"
+        : "Partida finalitzada perquè un jugador ha sortit.";
     renderGame(currentPlayer, currentDemo);
   }
   if (!currentDemo && currentMatch.id !== "demo") {
@@ -408,7 +417,12 @@ async function makeMove(player, index, demo) {
       const rivalResult = captureCell(state.board, 3 - player, rivalMove.id);
       if (rivalResult.ok) state = { ...state, board: rivalResult.board, scores: { ...state.scores, [3 - player]: state.scores[3 - player] + rivalResult.points }, version: state.version + 1 };
     }
-  } else {
+  }
+  if (isBoardFull(state.board)) {
+      await finishMatch("board_full");
+      return;
+  }
+  if (!demo) {
     channel?.send({ state });
     try { await db.updateMatch(currentMatch.id, { state }, token()); } catch (e) { notice = e.message; }
   }

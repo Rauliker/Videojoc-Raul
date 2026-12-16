@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createBoard, neighbours, canCapture, captureCell, getWinner, isGameOver } from "./game.js";
+import { createBoard, neighbours, canCapture, captureCell, getWinner, isGameOver, isBoardFull } from "./game.js";
 
 describe("game logic", () => {
   it("creates an 8x8 board with valid values and starting corners", () => {
@@ -51,5 +51,11 @@ describe("game logic", () => {
   it("checks the game timer", () => {
     expect(isGameOver(1000, 999)).toBe(false);
     expect(isGameOver(1000, 1000)).toBe(true);
+  });
+  it("checks whether every board slot has been filled", () => {
+    const board = createBoard(() => 0);
+    expect(isBoardFull(board)).toBe(false);
+    board.forEach(cell => { cell.owner = 1; });
+    expect(isBoardFull(board)).toBe(true);
   });
 });

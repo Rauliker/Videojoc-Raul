@@ -21,6 +21,8 @@ export function renderHistoryMatches(matches, currentPlayerId, getWinner) {
     const leftName = matchState.players?.[match.left_player || matchState.left_player] || "Un jugador";
     const finishText = match.finish_reason === "time" || matchState.finish_reason === "time"
       ? "Finalizada por tiempo"
+      : match.finish_reason === "board_full" || matchState.finish_reason === "board_full"
+        ? "Tablero completo"
       : (match.left_player || matchState.left_player)
         ? `${leftName} se retiró`
         : "Partida finalizada";
