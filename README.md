@@ -71,10 +71,12 @@ La tabla `public.matches` guarda una fila por sala:
 - `finished_at`, `finish_reason` y `left_player` permiten consultar el historial
   sin reconstruir el resultado desde eventos.
 - Las partidas privadas generan un código aleatorio de 12 caracteres. Solo se
-  muestra en el lobby local del anfitrión; se guarda únicamente su hash en
-  `private_room_codes`, una tabla no publicada por Realtime. Las funciones SQL
-  crean y buscan estas salas sin devolver el hash; la lista normal muestra solo
-  salas públicas.
+  muestra en el lobby local del anfitrión; se guarda en claro en
+  `private_room_codes`, una tabla no publicada por Realtime y sin permisos de
+  lectura directa para los clientes. Las funciones SQL crean y buscan estas
+  salas; la lista normal muestra solo salas públicas. Al actualizar una base de
+  datos existente, las salas que solo tenían guardado el hash anterior deben
+  volver a crearse, porque ese código original no se puede recuperar.
 
 El tablero se envía como parte del campo JSONB `state`; la aplicación genera un
 nuevo arreglo al capturar una casilla y persiste el nuevo estado. Las consultas
@@ -85,8 +87,11 @@ estados entrantes antiguos. Esto no es un bloqueo transaccional de jugadas: una
 validación autoritativa del servidor sigue siendo necesaria para evitar
 actualizaciones concurrentes incompatibles.
 
-**Seguridad:** la política RLS permite consultar salas públicas y oculta las
-privadas de las consultas normales. Sin embargo, las políticas de escritura
+**Seguridad:** los códigos de sala se almacenan en claro en una tabla privada;
+esta opción evita depender del soporte del navegador para calcular hashes, pero
+reduce la protección de los códigos si se filtra la base de datos. La política
+RLS permite consultar salas públicas y oculta las privadas de las consultas
+normales. Sin embargo, las políticas de escritura
 siguen siendo abiertas para facilitar la demostración y las reglas se ejecutan
 en el cliente. No uses estas políticas en producción sin autenticar participantes
 y validar las transiciones del juego en un backend de confianza. La clave `anon`

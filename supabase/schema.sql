@@ -25,18 +25,38 @@ alter table public.matches add column if not exists left_player integer;
 -- El código privado se guarda por separado para que no aparezca en eventos Realtime.
 create table if not exists public.private_room_codes (
   match_id uuid primary key references public.matches(id) on delete cascade,
-  code_hash text not null unique check (length(code_hash) = 64)
+  room_code text not null unique
 );
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'private_room_codes' and column_name = 'code_hash'
+  ) and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'private_room_codes' and column_name = 'room_code'
+  ) then
+    alter table public.private_room_codes rename column code_hash to room_code;
+  end if;
+end;
+$$;
+alter table public.private_room_codes add column if not exists room_code text;
+alter table public.private_room_codes alter column room_code set not null;
+alter table public.private_room_codes drop constraint if exists private_room_codes_code_hash_check;
+alter table public.private_room_codes drop constraint if exists private_room_codes_room_code_check;
+alter table public.private_room_codes
+  add constraint private_room_codes_room_code_check check (length(room_code) in (12, 64));
 alter table public.private_room_codes enable row level security;
 revoke all on public.private_room_codes from anon, authenticated;
 
--- Crea la sala privada y su hash en una sola operación, sin devolver el código.
-create or replace function public.create_private_match(
+-- Crea la sala privada y su código en una sola operación.
+drop function if exists public.create_private_match(text, text, text, jsonb, text);
+create function public.create_private_match(
   p_host_name text,
   p_match_name text,
   p_player1_id text,
   p_state jsonb,
-  p_code_hash text
+  p_room_code text
 )
 returns uuid
 language plpgsql
@@ -46,22 +66,23 @@ as $$
 declare
   created_match_id uuid;
 begin
-  if p_code_hash is null or length(p_code_hash) <> 64
+  if p_room_code is null or p_room_code !~ '^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{12}$'
      or p_match_name is null or length(trim(p_match_name)) = 0 then
     raise exception 'Los datos de la sala privada no son válidos.';
   end if;
   insert into public.matches(host_name, match_name, visibility, player1_id, status, state)
   values (p_host_name, p_match_name, 'private', p_player1_id, 'waiting', p_state)
   returning id into created_match_id;
-  insert into public.private_room_codes(match_id, code_hash)
-  values (created_match_id, p_code_hash);
+  insert into public.private_room_codes(match_id, room_code)
+  values (created_match_id, p_room_code);
   return created_match_id;
 end;
 $$;
 
 -- Recupera una sala por su UUID, que solo reciben sus participantes.
 drop function if exists public.fetch_match_by_id(uuid);
-create or replace function public.fetch_match_by_id(p_match_id uuid, p_code_hash text default null)
+drop function if exists public.fetch_match_by_id(uuid, text);
+create function public.fetch_match_by_id(p_match_id uuid, p_room_code text default null)
 returns setof public.matches
 language sql
 security definer
@@ -72,13 +93,13 @@ as $$
   where m.id = p_match_id
     and (m.visibility = 'public' or exists (
       select 1 from public.private_room_codes c
-      where c.match_id = m.id and c.code_hash = p_code_hash
+      where c.match_id = m.id and c.room_code = p_room_code
     ));
 $$;
 
--- Permite localizar y unirse a una sala privada sin devolver el hash almacenado.
+-- Permite localizar una sala privada mediante su código de acceso.
 drop function if exists public.find_private_match(text);
-create or replace function public.find_private_match(p_code_hash text)
+create function public.find_private_match(p_room_code text)
 returns setof public.matches
 language sql
 security definer
@@ -87,7 +108,7 @@ as $$
   select m.*
   from public.matches m
   join public.private_room_codes c on c.match_id = m.id
-  where c.code_hash = p_code_hash
+  where c.room_code = p_room_code
     and m.visibility = 'private'
     and m.status = 'waiting'
   limit 1;
@@ -95,11 +116,12 @@ $$;
 
 -- Reclama una sala privada de forma atómica solo si sigue esperando rival.
 drop function if exists public.claim_private_match(uuid, jsonb, text);
-create or replace function public.claim_private_match(
+drop function if exists public.claim_private_match(uuid, jsonb, text, text);
+create function public.claim_private_match(
   p_match_id uuid,
   p_state jsonb,
   p_player2_id text,
-  p_code_hash text
+  p_room_code text
 )
 returns boolean
 language plpgsql
@@ -116,7 +138,7 @@ begin
     and status = 'waiting'
     and exists (
       select 1 from public.private_room_codes c
-      where c.match_id = p_match_id and c.code_hash = p_code_hash
+      where c.match_id = p_match_id and c.room_code = p_room_code
     );
   get diagnostics updated_count = row_count;
   return updated_count > 0;

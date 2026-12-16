@@ -17,5 +17,5 @@ export {
   finishMatch,
   fetchMatch
 } from "./http.js";
-export { createPrivateRoomCode, hashPrivateRoomCode } from "./room-code.js";
+export { createPrivateRoomCode } from "./room-code.js";
 export { subscribeToLobby, subscribeToMatch } from "./realtime.js";

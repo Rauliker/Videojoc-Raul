@@ -28,7 +28,7 @@ let notice = "";
 let currentPlayer = 1;
 let currentDemo = false;
 let currentRoomCode = null;
-let currentRoomCodeHash = null;
+let currentRoomAccessCode = null;
 let channelMatchId = null;
 let scorePulseUntil = 0;
 let stableHash = location.hash || "#/";
@@ -69,7 +69,7 @@ function resetHome() {
   state = null;
   notice = "";
   currentRoomCode = null;
-  currentRoomCodeHash = null;
+  currentRoomAccessCode = null;
   if (channel) channel.close();
   channel = null;
   channelMatchId = null;
@@ -212,7 +212,6 @@ async function createNewMatch({ name: matchName, visibility, options }) {
     }
 
     const roomCode = visibility === "private" ? db.createPrivateRoomCode() : null;
-    const codeHash = roomCode ? await db.hashPrivateRoomCode(roomCode) : null;
     const newMatch = {
       host_name: name(),
       match_name: matchName,
@@ -221,12 +220,12 @@ async function createNewMatch({ name: matchName, visibility, options }) {
       status: "waiting",
       state: initial
     };
-    const row = codeHash
-      ? await db.createPrivateMatch(newMatch, codeHash, token())
+    const row = roomCode
+      ? await db.createPrivateMatch(newMatch, roomCode, token())
       : await db.createMatch(newMatch, token());
     currentMatch = { id: row.id, ...initial, status: "waiting", visibility };
     currentRoomCode = roomCode;
-    currentRoomCodeHash = codeHash;
+    currentRoomAccessCode = roomCode;
     state = currentMatch;
     currentPlayer = 1;
     currentDemo = false;
@@ -259,7 +258,7 @@ async function cancelWaitingMatch() {
         ...state, status: "finished", finish_reason: "host_left", left_player: 1, finished_at: Date.now()
       }, token(), { expectedStatus: "waiting" });
       if (!saved) {
-        const row = await db.fetchMatch(match.id, token(), currentRoomCodeHash);
+        const row = await db.fetchMatch(match.id, token(), currentRoomAccessCode);
         if (row?.status === "playing" && row.state?.status === "playing") {
           currentMatch = { id: row.id, ...row.state, match_name: row.match_name || row.state.match_name, visibility: row.visibility };
           state = currentMatch;
@@ -283,7 +282,7 @@ async function cancelWaitingMatch() {
 async function checkForOpponent() {
   if (!currentMatch || state?.status !== "waiting") return;
   try {
-    const row = await db.fetchMatch(currentMatch.id, token(), currentRoomCodeHash);
+    const row = await db.fetchMatch(currentMatch.id, token(), currentRoomAccessCode);
     if (!row) {
       clearInterval(lobbyTimerId);
       lobbyTimerId = null;
@@ -319,14 +318,13 @@ async function joinPrivateMatch() {
     return;
   }
   try {
-    const codeHash = await db.hashPrivateRoomCode(code);
-    const row = await db.findPrivateMatch(codeHash, token());
+    const row = await db.findPrivateMatch(code, token());
     if (!row) throw new Error("No hay ninguna partida privada disponible con ese código.");
-    await joinMatch(row.id, row, codeHash);
+    await joinMatch(row.id, row, code);
   } catch (e) { show(e.message); }
 }
 /** Valida y reclama una sala pública o una sala privada ya localizada por código. */
-async function joinMatch(id, preloadedRow = null, codeHash = null) {
+async function joinMatch(id, preloadedRow = null, roomCode = null) {
   try {
     const row = preloadedRow || await db.fetchMatch(id, token());
     if (!row) throw new Error("Aquesta partida ja no existeix.");
@@ -344,7 +342,7 @@ async function joinMatch(id, preloadedRow = null, codeHash = null) {
     match.turn_started_at = match.options.mode === "turns" ? match.started_at : null;
     match.moves = match.moves || { 1: 0, 2: 0 };
     const claimed = match.visibility === "private"
-      ? await db.claimPrivateMatch(id, match, token(), playerId(), codeHash)
+      ? await db.claimPrivateMatch(id, match, token(), playerId(), roomCode)
       : await db.claimMatch(id, match, token(), playerId());
     if (!claimed) throw new Error("Aquesta partida ja tiene un rival o ha finalizado.");
     currentMatch = match;
@@ -352,7 +350,7 @@ async function joinMatch(id, preloadedRow = null, codeHash = null) {
     currentPlayer = 2;
     currentDemo = false;
     currentRoomCode = null;
-    currentRoomCodeHash = codeHash;
+    currentRoomAccessCode = roomCode;
     notice = "";
     renderGame(2, false);
   } catch (e) { show(e.message); }
@@ -511,7 +509,7 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
     try {
       const saved = await db.finishMatch(currentMatch.id, finishedState, token(), { keepalive });
       if (!saved) {
-        const row = await db.fetchMatch(currentMatch.id, token(), currentRoomCodeHash);
+        const row = await db.fetchMatch(currentMatch.id, token(), currentRoomAccessCode);
         if (row?.state?.status === "finished") {
           state = currentMatch = { id: row.id, ...row.state };
           if (renderResult) renderGame(currentPlayer, currentDemo);
@@ -593,7 +591,7 @@ function route() {
     state = null;
     currentDemo = false;
     currentRoomCode = null;
-    currentRoomCodeHash = null;
+    currentRoomAccessCode = null;
   }
   if (currentMatch && ["waiting", "playing"].includes(state?.status) && nextHash !== stableHash) {
     location.hash = stableHash;

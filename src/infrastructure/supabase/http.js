@@ -63,8 +63,8 @@ export async function createMatch(match, token) {
   return rows[0];
 }
 
-/** Crea una sala privada y su hash de acceso en una transacción SQL. */
-export async function createPrivateMatch(match, codeHash, token) {
+/** Crea una sala privada y guarda su código de acceso en una transacción SQL. */
+export async function createPrivateMatch(match, roomCode, token) {
   const id = await request("rpc/create_private_match", {
     method: "POST",
     body: JSON.stringify({
@@ -72,30 +72,30 @@ export async function createPrivateMatch(match, codeHash, token) {
       p_match_name: match.match_name,
       p_player1_id: match.player1_id,
       p_state: match.state,
-      p_code_hash: codeHash
+      p_room_code: roomCode
     })
   }, token);
   return { id };
 }
 
-/** Busca una sala privada sin exponer los hashes almacenados en la base de datos. */
-export async function findPrivateMatch(codeHash, token) {
+/** Busca una sala privada usando su código de acceso. */
+export async function findPrivateMatch(roomCode, token) {
   const rows = await request("rpc/find_private_match", {
     method: "POST",
-    body: JSON.stringify({ p_code_hash: codeHash })
+    body: JSON.stringify({ p_room_code: roomCode })
   }, token);
   return rows[0] || null;
 }
 
 /** Reclama una sala privada solo si todavía no tiene rival. */
-export async function claimPrivateMatch(id, state, token, player2Id, codeHash) {
+export async function claimPrivateMatch(id, state, token, player2Id, roomCode) {
   return request("rpc/claim_private_match", {
     method: "POST",
     body: JSON.stringify({
       p_match_id: id,
       p_state: state,
       p_player2_id: player2Id,
-      p_code_hash: codeHash
+      p_room_code: roomCode
     })
   }, token);
 }
@@ -138,10 +138,10 @@ export async function finishMatch(id, state, token, { expectedStatus = "playing"
 }
 
 /** Recupera una partida por su identificador, o null si ya no existe. */
-export async function fetchMatch(id, token, codeHash = null) {
+export async function fetchMatch(id, token, roomCode = null) {
   const rows = await request("rpc/fetch_match_by_id", {
     method: "POST",
-    body: JSON.stringify({ p_match_id: id, p_code_hash: codeHash })
+    body: JSON.stringify({ p_match_id: id, p_room_code: roomCode })
   }, token);
   return rows[0] || null;
 }
