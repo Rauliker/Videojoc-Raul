@@ -21,6 +21,7 @@ async function request(path, options = {}, token = key) {
 }
 
 export async function signUp(email, password) {
+  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/auth/v1/signup`, {
     method: "POST",
     headers: { apikey: key, "Content-Type": "application/json" },
@@ -32,6 +33,7 @@ export async function signUp(email, password) {
 }
 
 export async function signIn(email, password) {
+  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/auth/v1/token?grant_type=password`, {
     method: "POST",
     headers: { apikey: key, "Content-Type": "application/json" },

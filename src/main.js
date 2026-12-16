@@ -9,7 +9,10 @@ let currentMatch = null;
 let channel = null;
 let state = null;
 let timerId = null;
+let lobbyTimerId = null;
 let notice = "";
+let currentPlayer = 1;
+let currentDemo = false;
 const name = () => session?.user?.email?.split("@")[0] || "Convidat";
 const token = () => session?.access_token;
 
@@ -18,16 +21,25 @@ function setSession(data) {
   localStorage.setItem("nc_session", JSON.stringify(data));
   userLabel.textContent = name();
 }
+function render() {
+  if (currentMatch && state?.status === "playing") renderGame(currentPlayer, currentDemo);
+  else if (currentMatch && state?.status === "waiting") renderLobby();
+  else renderHome();
+}
 function show(message) { notice = message; render(); }
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 }
 function home() {
   currentMatch = null;
+  state = null;
   if (channel) channel.close();
   channel = null;
   clearInterval(timerId);
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = null;
   location.hash = "/";
+  renderHome();
 }
 function renderHome() {
   view.innerHTML = `
@@ -50,7 +62,12 @@ function renderHome() {
     <section class="panel"><h2>Com es juga?</h2><p class="muted">Selecciona una casella buida adjacent al teu territori. Guanyes els punts que indica la casella. Si tens almenys dues caselles pròpies al costat, obtens +2 punts extra.</p></section>`;
   document.querySelector("#create").onclick = createNewMatch;
   document.querySelector("#refresh").onclick = loadMatches;
-  document.querySelector("#logout")?.addEventListener("click", () => { localStorage.removeItem("nc_session"); session = null; show("Sessió tancada."); });
+  document.querySelector("#logout")?.addEventListener("click", () => {
+    localStorage.removeItem("nc_session");
+    session = null;
+    userLabel.textContent = name();
+    show("Sessió tancada.");
+  });
   document.querySelector("#login")?.addEventListener("click", () => auth("login"));
   document.querySelector("#register")?.addEventListener("click", () => auth("register"));
   loadMatches();
@@ -61,7 +78,11 @@ async function auth(kind) {
     const password = document.querySelector("#password").value;
     const result = kind === "login" ? await db.signIn(email, password) : await db.signUp(email, password);
     if (result.access_token) setSession(result);
-    show(kind === "login" ? "Sessió iniciada." : "Registre correcte. Si cal, confirma el correu.");
+    show(kind === "login"
+      ? "Sessió iniciada."
+      : result.access_token
+        ? "Registre correcte i sessió iniciada."
+        : "Registre correcte. Revisa el correu per confirmar el compte i després inicia sessió.");
   } catch (e) { show(e.message); }
 }
 async function loadMatches() {
@@ -85,33 +106,88 @@ async function createNewMatch() {
     currentMatch = { id: "demo", ...initial, status: "playing", started_at: Date.now(), ends_at: Date.now() + DURATION_SECONDS * 1000 };
     currentMatch.players[2] = "Rival (demo)";
     state = currentMatch;
+    currentPlayer = 1;
+    currentDemo = true;
     renderGame(1, true);
     return;
   }
   try {
     const row = await db.createMatch({ host_name: name(), status: "waiting", state: initial }, token());
-    currentMatch = { id: row.id, ...initial };
-    show("Partida creada. Comparte-la amb un rival des de la llista.");
-    renderGame(1, false);
+    currentMatch = { id: row.id, ...initial, status: "waiting" };
+    state = currentMatch;
+    currentPlayer = 1;
+    currentDemo = false;
+    notice = "Partida creada. Esperant que s'uneixi un rival...";
+    renderLobby();
   } catch (e) { show(e.message); }
+}
+function renderLobby() {
+  clearInterval(timerId);
+  view.innerHTML = `
+    <div class="row"><button class="secondary" id="back">← Inici</button></div>
+    ${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ""}
+    <section class="panel" style="text-align:center">
+      <div class="eyebrow">Partida creada</div>
+      <h2>Esperant rival...</h2>
+      <p class="muted">La partida començarà quan un jugador s'uneixi des de la llista de partides disponibles.</p>
+      <div class="timer">⌛</div>
+    </section>`;
+  document.querySelector("#back").onclick = home;
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = setInterval(checkForOpponent, 2000);
+}
+async function checkForOpponent() {
+  if (!currentMatch || state?.status !== "waiting") return;
+  try {
+    const row = await db.fetchMatch(currentMatch.id, token());
+    if (!row) {
+      clearInterval(lobbyTimerId);
+      lobbyTimerId = null;
+      currentMatch = null;
+      state = null;
+      show("La partida ja no existeix.");
+      return;
+    }
+    if (row.state?.status === "playing") {
+      clearInterval(lobbyTimerId);
+      lobbyTimerId = null;
+      currentMatch = { id: row.id, ...row.state };
+      state = currentMatch;
+      notice = "";
+      renderGame(1, false);
+    }
+  } catch (e) {
+    notice = e.message;
+    const message = view.querySelector(".notice");
+    if (message) message.textContent = notice;
+  }
 }
 async function joinMatch(id) {
   try {
     const row = await db.fetchMatch(id, token());
     if (!row) throw new Error("Aquesta partida ja no existeix.");
-    currentMatch = { id: row.id, ...row.state };
-    currentMatch.players[2] = name();
-    currentMatch.status = "playing";
-    currentMatch.started_at = Date.now();
-    currentMatch.ends_at = Date.now() + DURATION_SECONDS * 1000;
-    state = currentMatch;
-    await db.updateMatch(id, { status: "playing", state: currentMatch }, token());
+    if (row.status !== "waiting" || row.state?.status !== "waiting") throw new Error("Aquesta partida ja té un rival.");
+    const match = { id: row.id, ...row.state };
+    match.players[2] = name();
+    match.status = "playing";
+    match.started_at = Date.now();
+    match.ends_at = Date.now() + DURATION_SECONDS * 1000;
+    await db.updateMatch(id, { status: "playing", state: match }, token());
+    currentMatch = match;
+    state = match;
+    currentPlayer = 2;
+    currentDemo = false;
+    notice = "";
     renderGame(2, false);
   } catch (e) { show(e.message); }
 }
 function renderGame(player, demo) {
   state = currentMatch;
   const me = player;
+  currentPlayer = player;
+  currentDemo = demo;
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = null;
   const paint = () => {
     const left = Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000));
     const winner = left === 0 ? getWinner(state.scores) : null;
@@ -130,7 +206,11 @@ function renderGame(player, demo) {
   if (channel) channel.close();
   if (!demo && currentMatch.id !== "demo") {
     channel = db.subscribeToMatch(currentMatch.id, incoming => {
-      if (incoming?.state && incoming.state.version > state.version) { state = incoming.state; currentMatch = state; paint(); }
+      if (incoming?.state && incoming.state.version > state.version) {
+        state = incoming.state;
+        currentMatch = { ...currentMatch, ...incoming.state };
+        paint();
+      }
     }, token());
   }
   clearInterval(timerId);
@@ -164,7 +244,9 @@ async function makeMove(player, index, demo) {
 }
 window.addEventListener("hashchange", route);
 function route() {
-  if (location.hash.startsWith("#/play")) createNewMatch();
+  if (location.hash.startsWith("#/play")) {
+    if (!currentMatch) createNewMatch();
+  }
   else { notice = ""; renderHome(); }
 }
 userLabel.textContent = name();
