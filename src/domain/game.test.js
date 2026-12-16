@@ -1,5 +1,24 @@
 import { describe, it, expect } from "vitest";
-import { createBoard, neighbours, canCapture, captureCell, getWinner, isGameOver, isBoardFull } from "./game.js";
+import {
+  createBoard, neighbours, canCapture, captureCell, getWinner, isGameOver, isBoardFull,
+  GAME_LIMITS, DEFAULT_GAME_OPTIONS, validateGameOptions, getFinishReason, applyMove, passExpiredTurn
+} from "./game.js";
+
+function makeState(options = {}, overrides = {}) {
+  return {
+    board: createBoard(4, () => 0),
+    scores: { 1: 0, 2: 0 },
+    moves: { 1: 0, 2: 0 },
+    options: validateGameOptions({ gridSize: 4, ...options }),
+    status: "playing",
+    current_player: 1,
+    turns_played: 0,
+    turn_started_at: 1000,
+    ends_at: 10000,
+    version: 0,
+    ...overrides
+  };
+}
 
 describe("game logic", () => {
   it("creates an 8x8 board with valid values and starting corners", () => {
@@ -9,10 +28,17 @@ describe("game logic", () => {
     expect(board[0].owner).toBe(1);
     expect(board[63].owner).toBe(2);
   });
+  it("creates boards with the configured dimensions", () => {
+    const board = createBoard(4, () => 0);
+    expect(board).toHaveLength(16);
+    expect(board[0].owner).toBe(1);
+    expect(board[15].owner).toBe(2);
+  });
   it("returns only orthogonal neighbours and handles edges", () => {
     expect(neighbours(0)).toEqual([8, 1]);
     expect(neighbours(9)).toEqual([1, 17, 8, 10]);
     expect(neighbours(63)).toEqual([55, 62]);
+    expect(neighbours(0, 4)).toEqual([4, 1]);
   });
   it("allows capture only of empty adjacent cells", () => {
     const board = createBoard(() => 0);
@@ -21,6 +47,7 @@ describe("game logic", () => {
     expect(canCapture(board, 1, 0)).toBe(false);
     expect(canCapture(board, 7, 1)).toBe(false);
     expect(canCapture([], 1, 1)).toBe(false);
+    expect(canCapture(Array.from({ length: 3 }, () => ({ owner: 0 })), 1, 1)).toBe(false);
   });
   it("captures a cell and awards its value", () => {
     const board = createBoard(() => 0);
@@ -57,5 +84,87 @@ describe("game logic", () => {
     expect(isBoardFull(board)).toBe(false);
     board.forEach(cell => { cell.owner = 1; });
     expect(isBoardFull(board)).toBe(true);
+    expect(isBoardFull([])).toBe(false);
+    expect(isBoardFull([{}, {}])).toBe(false);
+  });
+  it("provides defaults and rejects game options outside their limits", () => {
+    expect(validateGameOptions({})).toEqual(DEFAULT_GAME_OPTIONS);
+    expect(validateGameOptions({
+      gridSize: GAME_LIMITS.minGridSize,
+      maxDurationSeconds: GAME_LIMITS.maxDurationSeconds,
+      maxMovesPerPlayer: GAME_LIMITS.maxMovesPerPlayer,
+      mode: "turns",
+      turnEndCondition: "max_turns",
+      maxTurns: GAME_LIMITS.maxTurns,
+      secondsPerTurn: GAME_LIMITS.maxTurnSeconds
+    }).gridSize).toBe(GAME_LIMITS.minGridSize);
+    expect(() => validateGameOptions({ gridSize: GAME_LIMITS.minGridSize - 1 })).toThrow();
+    expect(() => validateGameOptions({ maxDurationSeconds: GAME_LIMITS.maxDurationSeconds + 1 })).toThrow();
+    expect(() => validateGameOptions({ maxMovesPerPlayer: 0 })).toThrow();
+    expect(() => validateGameOptions({ secondsPerTurn: GAME_LIMITS.minTurnSeconds - 1 })).toThrow();
+    expect(() => validateGameOptions({ maxTurns: GAME_LIMITS.maxTurns + 1 })).toThrow();
+    expect(() => validateGameOptions({ mode: "unknown" })).toThrow();
+    expect(() => validateGameOptions({ turnEndCondition: "unknown" })).toThrow();
+  });
+  it("finds each configured end condition", () => {
+    const timed = makeState({ maxMovesPerPlayer: 1 });
+    expect(getFinishReason(timed, 1000)).toBeNull();
+    expect(getFinishReason({ ...timed, moves: { 1: 1, 2: 0 } }, 1000)).toBeNull();
+    expect(getFinishReason({ ...timed, moves: { 1: 1, 2: 1 } }, 1000)).toBe("moves_limit");
+    expect(getFinishReason({ ...timed, ends_at: 999 }, 1000)).toBe("time");
+    expect(getFinishReason({ ...timed, board: timed.board.map(cell => ({ ...cell, owner: 1 })) }, 1000)).toBe("board_full");
+    expect(getFinishReason({ ...timed, options: undefined }, 1000)).toBeNull();
+    const turns = makeState({ mode: "turns", turnEndCondition: "max_turns", maxTurns: 2 });
+    expect(getFinishReason({ ...turns, turns_played: 1 }, 1000)).toBeNull();
+    expect(getFinishReason({ ...turns, turns_played: 2 }, 1000)).toBe("turn_limit");
+  });
+  it("applies legal moves and enforces move and turn rules", () => {
+    const timed = makeState({ maxMovesPerPlayer: 1 });
+    const move = applyMove(timed, 1, 1, 2000);
+    expect(move.ok).toBe(true);
+    expect(move.state.moves[1]).toBe(1);
+    expect(move.state.scores[1]).toBe(1);
+    expect(move.state.version).toBe(1);
+    expect(applyMove({ ...timed, status: "finished" }, 1, 1, 2000).reason).toBe("game-not-active");
+    expect(applyMove({ ...timed, ends_at: 1500 }, 1, 1, 2000).reason).toBe("game-finished");
+    expect(applyMove({ ...timed, moves: { 1: 1, 2: 0 } }, 1, 1, 2000).reason).toBe("move-limit");
+    expect(applyMove(timed, 1, 2, 2000).reason).toBe("invalid-move");
+    const legacy = makeState({}, { options: undefined, moves: undefined });
+    expect(getFinishReason({ ...legacy, moves: undefined }, 2000)).toBeNull();
+    expect(applyMove(legacy, 1, 1, 2000).state.moves[1]).toBe(1);
+
+    const turns = makeState({ mode: "turns" }, { ends_at: 100000 });
+    const turnMove = applyMove(turns, 1, 1, 2000);
+    expect(turnMove.state.current_player).toBe(2);
+    expect(turnMove.state.turns_played).toBe(1);
+    expect(turnMove.state.turn_started_at).toBe(2000);
+    expect(applyMove(turns, 2, 1, 2000).reason).toBe("not-your-turn");
+    expect(applyMove(turns, 1, 1, 16000).reason).toBe("turn-expired");
+    const legacyTurn = applyMove(
+      makeState({ mode: "turns" }, { ends_at: 100000, turns_played: undefined }),
+      1, 1, 2000
+    );
+    expect(legacyTurn.state.turns_played).toBe(1);
+    const finalTurn = applyMove(
+      makeState({ mode: "turns", turnEndCondition: "max_turns", maxTurns: 2 }, { turns_played: 1, ends_at: 100000 }),
+      1, 1, 2000
+    );
+    expect(finalTurn.finishReason).toBe("turn_limit");
+  });
+  it("passes an expired turn and counts it toward the turn limit", () => {
+    const timed = makeState();
+    expect(passExpiredTurn(timed, 2000).reason).toBe("not-turn-mode");
+    expect(passExpiredTurn({ ...timed, options: { mode: "turns" }, status: "finished" }, 20000).reason).toBe("not-turn-mode");
+    const turns = makeState({ mode: "turns" }, { ends_at: 100000 });
+    expect(passExpiredTurn(turns, 10000).reason).toBe("turn-not-expired");
+    const passed = passExpiredTurn(turns, 16000);
+    expect(passed.ok).toBe(true);
+    expect(passed.state.current_player).toBe(2);
+    expect(passed.state.turns_played).toBe(1);
+    const finalTurn = passExpiredTurn(
+      makeState({ mode: "turns", turnEndCondition: "max_turns", maxTurns: 2 }, { turns_played: 1, ends_at: 100000 }),
+      16000
+    );
+    expect(finalTurn.finishReason).toBe("turn_limit");
   });
 });

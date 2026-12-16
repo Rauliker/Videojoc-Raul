@@ -1,5 +1,8 @@
 import "./style.css";
-import { createBoard, captureCell, getWinner, isGameOver, isBoardFull, DURATION_SECONDS } from "./domain/game.js";
+import {
+  createBoard, captureCell, getWinner,
+  DEFAULT_GAME_OPTIONS, validateGameOptions, getFinishReason, applyMove, passExpiredTurn
+} from "./domain/game.js";
 import * as db from "./infrastructure/supabase/index.js";
 import { createConfirmAction } from "./presentation/confirm-dialog.js";
 import { escapeHtml } from "./presentation/escape-html.js";
@@ -7,6 +10,7 @@ import { renderGameView } from "./presentation/views/game.js";
 import { renderHistoryMatches, renderHistoryView } from "./presentation/views/history.js";
 import { renderHomeView } from "./presentation/views/home.js";
 import { renderLobbyView } from "./presentation/views/lobby.js";
+import { createMatchDialog } from "./presentation/create-match-dialog.js";
 
 /** Punto de composición de la aplicación: coordina vistas, reglas y adaptadores. */
 const view = document.querySelector("#view");
@@ -23,11 +27,14 @@ let lobbyTimerId = null;
 let notice = "";
 let currentPlayer = 1;
 let currentDemo = false;
+let currentRoomCode = null;
+let currentRoomCodeHash = null;
 let channelMatchId = null;
 let scorePulseUntil = 0;
 let stableHash = location.hash || "#/";
 const presenceKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const confirmAction = createConfirmAction(view);
+const openCreateMatchDialog = createMatchDialog(view);
 const name = () => session?.user?.email?.split("@")[0] || "Convidat";
 const token = () => session?.access_token;
 /** Conserva una identidad estable cuando la persona juega como invitada. */
@@ -61,6 +68,8 @@ function resetHome() {
   currentMatch = null;
   state = null;
   notice = "";
+  currentRoomCode = null;
+  currentRoomCodeHash = null;
   if (channel) channel.close();
   channel = null;
   channelMatchId = null;
@@ -71,13 +80,6 @@ function resetHome() {
   location.hash = "/";
   renderHome();
 }
-const createConfirmation = {
-  title: "¿Crear una partida?",
-  message: db.isConfigured()
-    ? "Se creará una sala nueva. Cuando se una otra persona, empezará la partida."
-    : "Se iniciará una partida de demostración en este dispositivo.",
-  confirmText: "Crear partida"
-};
 const leaveConfirmation = {
   title: "¿Salir de la partida?",
   message: "La partida terminará para ambos jugadores y se guardará el resultado actual.",
@@ -86,7 +88,8 @@ const leaveConfirmation = {
 };
 function renderHome() {
   view.innerHTML = renderHomeView({ notice, session, name: name() });
-  document.querySelector("#create").onclick = () => confirmAction(createConfirmation, createNewMatch);
+  document.querySelector("#create").onclick = requestCreateMatch;
+  document.querySelector("#join-private").onclick = joinPrivateMatch;
   document.querySelector("#refresh").onclick = loadMatches;
   document.querySelector("#logout")?.addEventListener("click", () => {
     localStorage.removeItem("nc_session");
@@ -134,7 +137,7 @@ async function loadMatches() {
   try {
     const matches = await db.listWaitingMatches();
     if (requestId !== matchesRequestId) return;
-    list.innerHTML = matches.length ? matches.map(m => `<div class="match"><span>${escapeHtml(m.host_name || "Jugador")} · ${new Date(m.created_at).toLocaleTimeString()}</span><button data-join="${escapeHtml(m.id)}">Unir-me</button></div>`).join("") : '<div class="empty">No hi ha partides pendents.</div>';
+    list.innerHTML = matches.length ? matches.map(m => `<div class="match"><span><b>${escapeHtml(m.match_name || "Partida")}</b><br>${escapeHtml(m.host_name || "Jugador")} · ${new Date(m.created_at).toLocaleTimeString()}</span><button data-join="${escapeHtml(m.id)}">Unir-me</button></div>`).join("") : '<div class="empty">No hi ha partides públiques pendents.</div>';
     list.querySelectorAll("[data-join]").forEach(b => b.onclick = () => confirmAction({
       title: "¿Unirte a esta partida?",
       message: "Al unirte empezará la partida y solo habrá sitio para dos jugadores.",
@@ -165,34 +168,76 @@ async function loadHistory() {
     list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
   }
 }
+/** Abre el diálogo de creación y valida las reglas antes de guardar la sala. */
+async function requestCreateMatch() {
+  const setup = await openCreateMatchDialog({ creatorName: name() });
+  if (setup) await createNewMatch(setup);
+}
 /** Crea una sala en Supabase o inicia una partida local de demostración. */
-async function createNewMatch() {
-  const board = createBoard();
-  const initial = { board, scores: { 1: 0, 2: 0 }, players: { 1: name(), 2: "Esperant rival" },
-    started_at: null, ends_at: null, status: "waiting", version: 0 };
-  if (!db.isConfigured()) {
-    currentMatch = { id: "demo", ...initial, status: "playing", started_at: Date.now(), ends_at: Date.now() + DURATION_SECONDS * 1000 };
-    currentMatch.players[2] = "Rival (demo)";
-    state = currentMatch;
-    currentPlayer = 1;
-    currentDemo = true;
-    renderGame(1, true);
-    return;
-  }
+async function createNewMatch({ name: matchName, visibility, options }) {
   try {
-    const row = await db.createMatch({ host_name: name(), player1_id: playerId(), status: "waiting", state: initial }, token());
-    currentMatch = { id: row.id, ...initial, status: "waiting" };
+    const settings = validateGameOptions(options);
+    if (!matchName.trim()) throw new Error("Escribe un nombre para la partida.");
+    if (!db.isConfigured() && visibility === "private") {
+      throw new Error("Las partidas privadas requieren configurar Supabase.");
+    }
+    const now = Date.now();
+    const initial = {
+      board: createBoard(settings.gridSize),
+      scores: { 1: 0, 2: 0 },
+      moves: { 1: 0, 2: 0 },
+      players: { 1: name(), 2: "Esperando rival" },
+      options: settings,
+      match_name: matchName,
+      current_player: 1,
+      turns_played: 0,
+      turn_started_at: null,
+      started_at: null,
+      ends_at: null,
+      status: "waiting",
+      version: 0
+    };
+    if (!db.isConfigured()) {
+      currentMatch = {
+        id: "demo", ...initial, status: "playing", started_at: now,
+        ends_at: now + settings.maxDurationSeconds * 1000,
+        turn_started_at: settings.mode === "turns" ? now : null,
+        players: { ...initial.players, 2: "Rival (demo)" }
+      };
+      state = currentMatch;
+      currentPlayer = 1;
+      currentDemo = true;
+      renderGame(1, true);
+      return;
+    }
+
+    const roomCode = visibility === "private" ? db.createPrivateRoomCode() : null;
+    const codeHash = roomCode ? await db.hashPrivateRoomCode(roomCode) : null;
+    const newMatch = {
+      host_name: name(),
+      match_name: matchName,
+      visibility,
+      player1_id: playerId(),
+      status: "waiting",
+      state: initial
+    };
+    const row = codeHash
+      ? await db.createPrivateMatch(newMatch, codeHash, token())
+      : await db.createMatch(newMatch, token());
+    currentMatch = { id: row.id, ...initial, status: "waiting", visibility };
+    currentRoomCode = roomCode;
+    currentRoomCodeHash = codeHash;
     state = currentMatch;
     currentPlayer = 1;
     currentDemo = false;
-    notice = "Partida creada. Esperant que s'uneixi un rival...";
+    notice = "Partida creada. Esperando que se una un rival...";
     renderLobby();
   } catch (e) { show(e.message); }
 }
 /** Muestra la sala pendiente y comienza la comprobación de oponentes. */
 function renderLobby() {
   clearInterval(timerId);
-  view.innerHTML = renderLobbyView(notice);
+  view.innerHTML = renderLobbyView({ notice, match: currentMatch, roomCode: currentRoomCode });
   document.querySelector("#back").onclick = () => confirmAction({
     title: "¿Cancelar la sala?",
     message: "La sala se cerrará y ya no aparecerá entre las partidas disponibles.",
@@ -214,9 +259,9 @@ async function cancelWaitingMatch() {
         ...state, status: "finished", finish_reason: "host_left", left_player: 1, finished_at: Date.now()
       }, token(), { expectedStatus: "waiting" });
       if (!saved) {
-        const row = await db.fetchMatch(match.id, token());
+        const row = await db.fetchMatch(match.id, token(), currentRoomCodeHash);
         if (row?.status === "playing" && row.state?.status === "playing") {
-          currentMatch = { id: row.id, ...row.state };
+          currentMatch = { id: row.id, ...row.state, match_name: row.match_name || row.state.match_name, visibility: row.visibility };
           state = currentMatch;
           currentPlayer = 1;
           currentDemo = false;
@@ -238,7 +283,7 @@ async function cancelWaitingMatch() {
 async function checkForOpponent() {
   if (!currentMatch || state?.status !== "waiting") return;
   try {
-    const row = await db.fetchMatch(currentMatch.id, token());
+    const row = await db.fetchMatch(currentMatch.id, token(), currentRoomCodeHash);
     if (!row) {
       clearInterval(lobbyTimerId);
       lobbyTimerId = null;
@@ -250,7 +295,7 @@ async function checkForOpponent() {
     if (["playing", "finished"].includes(row.state?.status)) {
       clearInterval(lobbyTimerId);
       lobbyTimerId = null;
-      currentMatch = { id: row.id, ...row.state };
+      currentMatch = { id: row.id, ...row.state, match_name: row.match_name || row.state.match_name, visibility: row.visibility };
       state = currentMatch;
       notice = "";
       renderGame(1, false);
@@ -262,37 +307,78 @@ async function checkForOpponent() {
   }
 }
 /** Valida y reclama una sala pendiente antes de entrar como segundo jugador. */
-async function joinMatch(id) {
+async function joinPrivateMatch() {
+  const field = document.querySelector("#private-code");
+  const code = field.value.trim().toUpperCase();
+  if (!db.isConfigured()) {
+    show("Las partidas privadas requieren configurar Supabase.");
+    return;
+  }
+  if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{12}$/.test(code)) {
+    show("Introduce el código privado de 12 caracteres.");
+    return;
+  }
   try {
-    const row = await db.fetchMatch(id, token());
+    const codeHash = await db.hashPrivateRoomCode(code);
+    const row = await db.findPrivateMatch(codeHash, token());
+    if (!row) throw new Error("No hay ninguna partida privada disponible con ese código.");
+    await joinMatch(row.id, row, codeHash);
+  } catch (e) { show(e.message); }
+}
+/** Valida y reclama una sala pública o una sala privada ya localizada por código. */
+async function joinMatch(id, preloadedRow = null, codeHash = null) {
+  try {
+    const row = preloadedRow || await db.fetchMatch(id, token());
     if (!row) throw new Error("Aquesta partida ja no existeix.");
     if (row.status !== "waiting" || row.state?.status !== "waiting") throw new Error("Aquesta partida ja té un rival.");
     const match = { id: row.id, ...row.state };
+    match.options = validateGameOptions(match.options || DEFAULT_GAME_OPTIONS);
+    match.match_name = row.match_name || match.match_name || "Partida";
+    match.visibility = row.visibility || "public";
     match.players[2] = name();
     match.status = "playing";
     match.started_at = Date.now();
-    match.ends_at = Date.now() + DURATION_SECONDS * 1000;
-    if (!await db.claimMatch(id, match, token(), playerId())) throw new Error("Aquesta partida ja té un rival o ha finalitzat.");
+    match.ends_at = match.started_at + match.options.maxDurationSeconds * 1000;
+    match.current_player = 1;
+    match.turns_played = 0;
+    match.turn_started_at = match.options.mode === "turns" ? match.started_at : null;
+    match.moves = match.moves || { 1: 0, 2: 0 };
+    const claimed = match.visibility === "private"
+      ? await db.claimPrivateMatch(id, match, token(), playerId(), codeHash)
+      : await db.claimMatch(id, match, token(), playerId());
+    if (!claimed) throw new Error("Aquesta partida ja tiene un rival o ha finalizado.");
     currentMatch = match;
     state = match;
     currentPlayer = 2;
     currentDemo = false;
+    currentRoomCode = null;
+    currentRoomCodeHash = codeHash;
     notice = "";
     renderGame(2, false);
   } catch (e) { show(e.message); }
 }
 /** Dibuja el estado del juego y mantiene las suscripciones/timers activos. */
 function renderGame(player, demo) {
-  state = currentMatch;
+  state = {
+    ...currentMatch,
+    options: validateGameOptions(currentMatch.options || DEFAULT_GAME_OPTIONS),
+    moves: currentMatch.moves || { 1: 0, 2: 0 }
+  };
+  currentMatch = state;
   const me = player;
   currentPlayer = player;
   currentDemo = demo;
   clearInterval(lobbyTimerId);
   lobbyTimerId = null;
   const paint = () => {
-    const left = Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000));
+    const now = Date.now();
+    const gameLeft = Math.max(0, Math.ceil((state.ends_at - now) / 1000));
+    const turnLeft = state.options.mode === "turns"
+      ? Math.max(0, Math.ceil((state.turn_started_at + state.options.secondsPerTurn * 1000 - now) / 1000))
+      : gameLeft;
+    const left = Math.min(gameLeft, turnLeft);
     const finished = state.status === "finished";
-    const winner = finished ? state.winner : left === 0 ? getWinner(state.scores) : null;
+    const winner = finished ? state.winner : gameLeft === 0 ? getWinner(state.scores) : null;
     view.innerHTML = renderGameView({
       state,
       player: me,
@@ -323,16 +409,21 @@ function renderGame(player, demo) {
         currentMatch = { ...currentMatch, ...incoming.state };
         scorePulseUntil = Date.now() + 600;
         notice = incoming.state.finish_reason === "time"
-          ? "El temps s'ha acabat. Resultat final:"
+          ? "Se acabó el tiempo. Resultado final:"
           : incoming.state.finish_reason === "board_full"
-            ? "S'han omplert totes les caselles. Resultat final:"
-            : "El rival ha sortit. Partida finalitzada:";
+            ? "Se han rellenado todas las casillas. Resultado final:"
+            : incoming.state.finish_reason === "turn_limit"
+              ? "Se alcanzó el máximo de turnos. Resultado final:"
+              : incoming.state.finish_reason === "moves_limit"
+                ? "Ambos jugadores alcanzaron su máximo de jugadas. Resultado final:"
+                : "El rival ha salido. Partida finalizada.";
         renderGame(currentPlayer, currentDemo);
       } else if (incoming?.state && incoming.state.version > state.version) {
         state = incoming.state;
         currentMatch = { ...currentMatch, ...incoming.state };
         notice = "El rival ha actualitzat la partida.";
-        if (isBoardFull(state.board)) finishMatch("board_full");
+        const reason = getFinishReason(state);
+        if (reason) finishMatch(reason);
         else renderGame(currentPlayer, currentDemo);
       }
     }, token(), presenceKey, currentPlayer);
@@ -344,12 +435,45 @@ function renderGame(player, demo) {
   }
   clearInterval(timerId);
   timerId = state.status === "finished" ? null : setInterval(() => {
-    if (state?.status === "playing" && isGameOver(state.ends_at)) {
+    if (state?.status !== "playing") return;
+    const reason = getFinishReason(state);
+    if (reason) {
       clearInterval(timerId);
-      finishMatch("time");
+      finishMatch(reason);
+      return;
     }
-    else if (document.querySelector(".timer")) document.querySelector(".timer").textContent = `${Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000))}s`;
+    if (state.options.mode === "turns"
+      && Date.now() >= state.turn_started_at + state.options.secondsPerTurn * 1000) {
+      passTimedTurn();
+      return;
+    }
+    if (document.querySelector(".timer")) {
+      const end = state.options.mode === "turns"
+        ? Math.min(state.ends_at, state.turn_started_at + state.options.secondsPerTurn * 1000)
+        : state.ends_at;
+      document.querySelector(".timer").textContent = `${Math.max(0, Math.ceil((end - Date.now()) / 1000))}s`;
+    }
   }, 250);
+}
+/** Pasa el turno al oponente cuando se agota el reloj individual. */
+async function passTimedTurn() {
+  if (state?.status !== "playing" || state.options.mode !== "turns") return;
+  const now = Date.now();
+  const turn = passExpiredTurn(state, now);
+  if (!turn.ok) return;
+  state = turn.state;
+  currentMatch = state;
+  if (turn.finishReason) {
+    await finishMatch(turn.finishReason);
+    return;
+  }
+  channel?.send({ state });
+  try {
+    if (!currentDemo) await db.updateMatch(currentMatch.id, { state }, token());
+  } catch (e) {
+    notice = e.message;
+  }
+  renderGame(currentPlayer, currentDemo);
 }
 /** Finaliza una partida una sola vez y sincroniza el resultado con Supabase. */
 async function finishMatch(reason, { keepalive = false, renderResult = true } = {}) {
@@ -373,17 +497,21 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
   clearInterval(timerId);
   if (renderResult) {
     notice = reason === "time"
-      ? "S'ha acabat el temps. Resultat final:"
+      ? "Se acabó el tiempo. Resultado final:"
       : reason === "board_full"
-        ? "S'han omplert totes les caselles. Resultat final:"
-        : "Partida finalitzada perquè un jugador ha sortit.";
+        ? "Se han rellenado todas las casillas. Resultado final:"
+        : reason === "turn_limit"
+          ? "Se alcanzó el máximo de turnos. Resultado final:"
+          : reason === "moves_limit"
+            ? "Ambos jugadores alcanzaron su máximo de jugadas. Resultado final:"
+            : "Partida finalizada porque un jugador ha salido.";
     renderGame(currentPlayer, currentDemo);
   }
   if (!currentDemo && currentMatch.id !== "demo") {
     try {
       const saved = await db.finishMatch(currentMatch.id, finishedState, token(), { keepalive });
       if (!saved) {
-        const row = await db.fetchMatch(currentMatch.id, token());
+        const row = await db.fetchMatch(currentMatch.id, token(), currentRoomCodeHash);
         if (row?.state?.status === "finished") {
           state = currentMatch = { id: row.id, ...row.state };
           if (renderResult) renderGame(currentPlayer, currentDemo);
@@ -400,27 +528,32 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
 }
 /** Aplica un movimiento local, simula rival en demo o sincroniza el estado remoto. */
 async function makeMove(player, index, demo) {
-  const result = captureCell(state.board, player, index);
-  if (!result.ok || isGameOver(state.ends_at)) return;
+  const move = applyMove(state, player, index);
+  if (!move.ok) {
+    if (move.reason === "turn-expired") await passTimedTurn();
+    else if (move.reason === "game-finished") await finishMatch(getFinishReason(state));
+    return;
+  }
   notice = "";
-  state = { ...state, board: result.board, scores: { ...state.scores, [player]: state.scores[player] + result.points }, version: state.version + 1 };
+  state = move.state;
   currentMatch = state;
-  if (demo) {
+  let endReason = move.finishReason;
+  if (demo && !endReason) {
     // El rival de demostración elige una jugada legal para que la partida local avance.
-    const options = state.board.filter(c => c.owner === 0 && c.id >= 0);
-    const rivalMove = options.find(c => {
-      const row = Math.floor(c.id / 8), col = c.id % 8;
-      return [row > 0 ? c.id - 8 : -1, row < 7 ? c.id + 8 : -1, col > 0 ? c.id - 1 : -1, col < 7 ? c.id + 1 : -1]
-        .some(i => i >= 0 && state.board[i].owner === 3 - player);
-    });
+    const rivalPlayer = 3 - player;
+    const rivalMove = state.board.find(cell => cell.owner === 0 && captureCell(state.board, rivalPlayer, cell.id).ok);
     if (rivalMove) {
-      const rivalResult = captureCell(state.board, 3 - player, rivalMove.id);
-      if (rivalResult.ok) state = { ...state, board: rivalResult.board, scores: { ...state.scores, [3 - player]: state.scores[3 - player] + rivalResult.points }, version: state.version + 1 };
+      const rivalResult = applyMove(state, rivalPlayer, rivalMove.id);
+      if (rivalResult.ok) {
+        state = rivalResult.state;
+        currentMatch = state;
+        endReason = rivalResult.finishReason;
+      }
     }
   }
-  if (isBoardFull(state.board)) {
-      await finishMatch("board_full");
-      return;
+  if (endReason) {
+    await finishMatch(endReason);
+    return;
   }
   if (!demo) {
     channel?.send({ state });
@@ -459,6 +592,8 @@ function route() {
     currentMatch = null;
     state = null;
     currentDemo = false;
+    currentRoomCode = null;
+    currentRoomCodeHash = null;
   }
   if (currentMatch && ["waiting", "playing"].includes(state?.status) && nextHash !== stableHash) {
     location.hash = stableHash;
@@ -480,7 +615,7 @@ function route() {
   }
   stableHash = nextHash;
   if (nextHash.startsWith("#/play") && !currentMatch) {
-    confirmAction(createConfirmation, createNewMatch);
+    requestCreateMatch();
   } else if (!currentMatch) {
     notice = "";
     if (nextHash.startsWith("#/history")) renderHistory();

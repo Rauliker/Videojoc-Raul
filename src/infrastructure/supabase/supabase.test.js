@@ -55,6 +55,9 @@ describe("Supabase communication adapter", () => {
     await expect(db.updateMatch("id", {}, "")).rejects.toThrow("Configura Supabase");
     await expect(db.claimMatch("id", {}, "")).rejects.toThrow("Configura Supabase");
     await expect(db.finishMatch("id", {}, "")).rejects.toThrow("Configura Supabase");
+    await expect(db.createPrivateMatch({}, "hash", "")).rejects.toThrow("Configura Supabase");
+    await expect(db.findPrivateMatch("hash", "")).rejects.toThrow("Configura Supabase");
+    await expect(db.claimPrivateMatch("id", {}, "", "player-2")).rejects.toThrow("Configura Supabase");
   });
   it("claims a waiting match only once", async () => {
     vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
@@ -91,7 +94,50 @@ describe("Supabase communication adapter", () => {
     await db.updateMatch("match-1", {}, null);
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer token");
     expect(fetchMock.mock.calls[1][0]).toContain("status=eq.waiting");
+    expect(fetchMock.mock.calls[1][0]).toContain("visibility=eq.public");
     expect(fetchMock.mock.calls[4][1].headers.Authorization).toBe("Bearer test-key");
+  });
+  it("creates and finds private rooms through protected REST functions", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-key");
+    vi.resetModules();
+    db = await import("./index.js");
+    const privateMatch = { id: "match-1", visibility: "private", status: "waiting" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify("match-1"), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([privateMatch]), { status: 200 }))
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }))
+      .mockResolvedValueOnce(new Response("true", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(db.createPrivateMatch({
+      host_name: "Host", match_name: "Game", player1_id: "player-1", state: { status: "waiting" }
+    }, "a".repeat(64), "token")).resolves.toEqual({ id: "match-1" });
+    await expect(db.findPrivateMatch("a".repeat(64), "token")).resolves.toEqual(privateMatch);
+    await expect(db.findPrivateMatch("b".repeat(64), "token")).resolves.toBeNull();
+    await expect(db.claimPrivateMatch("match-1", { status: "playing" }, "token", "player-2", "a".repeat(64))).resolves.toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toContain("/rpc/create_private_match");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      p_match_name: "Game",
+      p_code_hash: "a".repeat(64)
+    });
+    expect(fetchMock.mock.calls[1][0]).toContain("/rpc/find_private_match");
+    expect(fetchMock.mock.calls[1][1].body).toContain('"p_code_hash"');
+    expect(fetchMock.mock.calls[3][0]).toContain("/rpc/claim_private_match");
+    expect(fetchMock.mock.calls[3][1].body).toContain('"p_code_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
+  });
+  it("does not fetch private room code data with a match", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-key");
+    vi.resetModules();
+    db = await import("./index.js");
+    const fetchMock = vi.fn().mockResolvedValue(new Response("[]", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await db.fetchMatch("match-1", "token");
+    expect(fetchMock.mock.calls[0][0]).toContain("/rpc/fetch_match_by_id");
+    expect(fetchMock.mock.calls[0][0]).not.toContain("code_hash");
+    expect(fetchMock.mock.calls[0][1].body).toContain('"p_match_id":"match-1"');
   });
   it("stores the joining player's id when claiming a match", async () => {
     vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
@@ -104,6 +150,35 @@ describe("Supabase communication adapter", () => {
     await db.claimMatch("match-1", { status: "playing" }, "token", "player-2");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
       status: "playing", state: { status: "playing" }, player2_id: "player-2"
+    });
+  });
+
+  describe("private room codes", () => {
+    it("generates a twelve-character code with secure random bytes", () => {
+      const getRandomValues = vi.fn(bytes => {
+        bytes.fill(0);
+        return bytes;
+      });
+      vi.stubGlobal("crypto", { getRandomValues });
+      expect(db.createPrivateRoomCode()).toBe("222222222222");
+      expect(getRandomValues).toHaveBeenCalledWith(expect.any(Uint8Array));
+    });
+    it("fails when secure random generation is unavailable", () => {
+      vi.stubGlobal("crypto", {});
+      expect(() => db.createPrivateRoomCode()).toThrow("no permite generar códigos seguros");
+    });
+    it("hashes the code with SHA-256", async () => {
+      const digest = vi.fn().mockResolvedValue(new Uint8Array([0, 255]).buffer);
+      vi.stubGlobal("crypto", { subtle: { digest } });
+      await expect(db.hashPrivateRoomCode("TEST-CODE")).resolves.toBe("00ff");
+      expect(digest).toHaveBeenCalledWith("SHA-256", expect.any(Uint8Array));
+    });
+    it("fails when secure hashing is unavailable", async () => {
+      vi.stubGlobal("crypto", {});
+      await expect(db.hashPrivateRoomCode("TEST-CODE")).rejects.toThrow("no permite proteger el código");
+      vi.stubGlobal("crypto", { subtle: { digest: vi.fn() } });
+      vi.stubGlobal("TextEncoder", undefined);
+      await expect(db.hashPrivateRoomCode("TEST-CODE")).rejects.toThrow("no permite proteger el código");
     });
   });
   it("loads finished matches for a participant", async () => {

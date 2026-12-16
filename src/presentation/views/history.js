@@ -23,9 +23,13 @@ export function renderHistoryMatches(matches, currentPlayerId, getWinner) {
       ? "Finalizada por tiempo"
       : match.finish_reason === "board_full" || matchState.finish_reason === "board_full"
         ? "Tablero completo"
-      : (match.left_player || matchState.left_player)
-        ? `${leftName} se retiró`
-        : "Partida finalizada";
+        : match.finish_reason === "turn_limit" || matchState.finish_reason === "turn_limit"
+          ? "Máximo de turnos"
+          : match.finish_reason === "moves_limit" || matchState.finish_reason === "moves_limit"
+            ? "Máximo de jugadas"
+            : (match.left_player || matchState.left_player)
+              ? `${leftName} se retiró`
+              : "Partida finalizada";
     const finishedAt = match.finished_at || matchState.finished_at || match.created_at;
     return `<article class="history-card ${result}">
         <div class="history-card-heading"><strong>${resultText}</strong><time>${new Date(finishedAt).toLocaleString()}</time></div>

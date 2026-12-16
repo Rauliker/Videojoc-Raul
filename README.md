@@ -1,6 +1,7 @@
 # Number Clash.io
 
-Juego web competitivo en tiempo real para dos personas. Se puede jugar en modo
+Juego web competitivo en tiempo real para dos personas. Antes de crear una
+partida se puede elegir su nombre, privacidad y reglas. Se puede jugar en modo
 demostración sin configurar un servidor o en línea usando Supabase.
 
 ## Tecnologías
@@ -18,7 +19,7 @@ El código está organizado por responsabilidad:
 src/
   domain/game.js                  Reglas puras del juego
   infrastructure/supabase/       Adaptador REST y WebSocket de Supabase
-  presentation/                   Plantillas y diálogo de confirmación
+  presentation/                   Plantillas y diálogos de configuración
   main.js                         Composición de la aplicación y navegación
 supabase/schema.sql               Esquema y políticas de la base de datos
 ```
@@ -27,18 +28,25 @@ El dominio no depende de la interfaz ni del servidor. La infraestructura expone
 operaciones de Supabase sin SDK, y las vistas reciben datos y generan HTML; el
 punto de entrada conecta esas capas y coordina las acciones del juego.
 
-## Reglas del juego
+## Reglas y opciones
 
-- El tablero tiene 8 × 8 casillas. Cada casilla tiene identificador, valor de
-  1 a 5 y propietario (vacía, jugador azul o jugador rojo).
-- Los jugadores empiezan en esquinas opuestas y juegan simultáneamente durante
-  60 segundos.
+- El tablero predeterminado tiene 8 × 8 casillas; el creador puede elegir un
+  lado de 4 a 12. Cada casilla tiene un valor de 1 a 5 y un propietario.
+- El modo predeterminado es simultáneo, con un minuto de duración y hasta 20
+  jugadas por persona. Se puede configurar entre 60 y 600 segundos y limitar
+  cada jugador a entre 1 y 64 jugadas; en este modo la partida termina cuando
+  ambos alcanzan su límite, se completa el tablero o se agota el tiempo.
+- En el modo por turnos empieza el anfitrión. Una jugada válida consume un turno
+  y alterna al rival; si vence el reloj individual (5–120 segundos, predeterminado
+  15), el turno pasa sin capturar. La partida termina al completar el tablero,
+  por tiempo global o al alcanzar el máximo opcional de 2–128 turnos individuales
+  (predeterminado 64).
 - Se puede capturar una casilla vacía si comparte un lado con una casilla propia.
   Las diagonales no cuentan.
 - La puntuación suma el valor de la casilla; capturar junto a dos o más casillas
   propias concede 2 puntos adicionales.
-- Al terminar el tiempo gana quien tenga más puntos; con la misma puntuación hay
-  empate. Abandonar finaliza la partida.
+- En cualquier final gana quien tenga más puntos; con la misma puntuación hay
+  empate. Abandonar también finaliza la partida.
 - En modo demostración el rival local selecciona una casilla legal para que se
   pueda probar el flujo sin una segunda conexión.
 
@@ -50,16 +58,23 @@ de confianza antes de persistirlos.
 ## Base de datos y estado de partida
 
 Ejecuta [`supabase/schema.sql`](./supabase/schema.sql) en el SQL Editor del
-proyecto Supabase. La tabla `public.matches` guarda una fila por sala:
+proyecto Supabase para crear o actualizar tablas, políticas y funciones REST.
+La tabla `public.matches` guarda una fila por sala:
 
-- `id`, `created_at` y `host_name` identifican la sala.
+- `id`, `created_at`, `host_name`, `match_name` y `visibility` identifican la
+  sala y si se muestra en el lobby público.
 - `player1_id` y `player2_id` identifican a los participantes.
 - `status` limita el ciclo de vida a `waiting`, `playing` y `finished`.
-- `state` es JSONB con el estado serializado de la partida: el tablero (64
-  objetos `{ id, value, owner }`), puntuaciones, nombres, marcas de tiempo,
-  versión y motivo de finalización.
+- `state` es JSONB con el estado serializado: tablero (64 objetos
+  `{ id, value, owner }` en la configuración predeterminada), opciones, jugadas,
+  turnos, puntuaciones, nombres, marcas de tiempo, versión y motivo de finalización.
 - `finished_at`, `finish_reason` y `left_player` permiten consultar el historial
   sin reconstruir el resultado desde eventos.
+- Las partidas privadas generan un código aleatorio de 12 caracteres. Solo se
+  muestra en el lobby local del anfitrión; se guarda únicamente su hash en
+  `private_room_codes`, una tabla no publicada por Realtime. Las funciones SQL
+  crean y buscan estas salas sin devolver el hash; la lista normal muestra solo
+  salas públicas.
 
 El tablero se envía como parte del campo JSONB `state`; la aplicación genera un
 nuevo arreglo al capturar una casilla y persiste el nuevo estado. Las consultas
@@ -70,11 +85,13 @@ estados entrantes antiguos. Esto no es un bloqueo transaccional de jugadas: una
 validación autoritativa del servidor sigue siendo necesaria para evitar
 actualizaciones concurrentes incompatibles.
 
-**Seguridad:** las políticas RLS incluidas son abiertas para facilitar una
-demostración de clase; permiten leer y modificar partidas sin validar al jugador.
-No uses estas políticas en producción sin restringir permisos y validar las
-transiciones del juego. La clave `anon` es pública por diseño y nunca se debe
-incluir una clave `service_role` en el frontend.
+**Seguridad:** la política RLS permite consultar salas públicas y oculta las
+privadas de las consultas normales. Sin embargo, las políticas de escritura
+siguen siendo abiertas para facilitar la demostración y las reglas se ejecutan
+en el cliente. No uses estas políticas en producción sin autenticar participantes
+y validar las transiciones del juego en un backend de confianza. La clave `anon`
+es pública por diseño y nunca se debe incluir una clave `service_role` en el
+frontend.
 
 ## Configuración local
 
@@ -122,10 +139,10 @@ Git de Vercel para que no haya una ruta que evite la comprobación de CI.
 ## Pruebas
 
 - `src/domain/game.test.js` comprueba creación del tablero, vecindades,
-  movimientos válidos, puntuación, ganador y temporizador.
+  movimientos válidos, puntuación, ganador, temporizador, dimensiones y límites.
 - `src/infrastructure/supabase/supabase.test.js` comprueba Auth REST,
-  persistencia de salas, errores HTTP, reclamación condicional, WebSocket,
-  presencia, reconexión y cierre.
+  persistencia de salas públicas/privadas, códigos de acceso, errores HTTP,
+  reclamación condicional, WebSocket, presencia, reconexión y cierre.
 - La interfaz no requiere tests según los requisitos del proyecto.
 
 Para obtener capturas de la ejecución y del informe de cobertura, ejecuta
