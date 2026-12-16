@@ -14,6 +14,9 @@ let notice = "";
 let currentPlayer = 1;
 let currentDemo = false;
 let channelMatchId = null;
+let stableHash = location.hash || "#/";
+let confirmationOpen = false;
+let actionInProgress = false;
 const presenceKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const name = () => session?.user?.email?.split("@")[0] || "Convidat";
 const token = () => session?.access_token;
@@ -42,9 +45,87 @@ function resetHome() {
   clearInterval(timerId);
   clearInterval(lobbyTimerId);
   lobbyTimerId = null;
+  stableHash = "#/";
   location.hash = "/";
   renderHome();
 }
+function askConfirmation({ title, message, confirmText, cancelText = "Cancelar", danger = false }) {
+  if (confirmationOpen) return Promise.resolve(false);
+  confirmationOpen = true;
+  return new Promise(resolve => {
+    const previousFocus = document.activeElement;
+    const overlay = document.createElement("div");
+    overlay.className = "confirm-backdrop";
+    overlay.innerHTML = `
+      <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" tabindex="-1">
+        <div class="eyebrow">Confirmación</div>
+        <h2 id="confirm-title">${escapeHtml(title)}</h2>
+        <p id="confirm-message">${escapeHtml(message)}</p>
+        <div class="confirm-actions">
+          <button type="button" class="secondary" data-cancel>${escapeHtml(cancelText)}</button>
+          <button type="button" class="${danger ? "danger" : ""}" data-confirm>${escapeHtml(confirmText)}</button>
+        </div>
+      </section>`;
+    const cancelButton = overlay.querySelector("[data-cancel]");
+    const confirmButton = overlay.querySelector("[data-confirm]");
+    let resolved = false;
+    const close = confirmed => {
+      if (resolved) return;
+      resolved = true;
+      confirmationOpen = false;
+      overlay.remove();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+      resolve(confirmed);
+    };
+    cancelButton.addEventListener("click", () => close(false));
+    confirmButton.addEventListener("click", () => close(true));
+    overlay.addEventListener("click", event => {
+      if (event.target === overlay) close(false);
+    });
+    overlay.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(false);
+      }
+      if (event.key === "Tab") {
+        const backwards = event.shiftKey && document.activeElement === cancelButton;
+        const forwards = !event.shiftKey && document.activeElement === confirmButton;
+        if (backwards) {
+          event.preventDefault();
+          confirmButton.focus();
+        } else if (forwards) {
+          event.preventDefault();
+          cancelButton.focus();
+        }
+      }
+    });
+    view.append(overlay);
+    cancelButton.focus();
+  });
+}
+async function confirmAction(options, action) {
+  if (actionInProgress) return;
+  if (!await askConfirmation(options)) return;
+  actionInProgress = true;
+  try {
+    await action();
+  } finally {
+    actionInProgress = false;
+  }
+}
+const createConfirmation = {
+  title: "¿Crear una partida?",
+  message: db.isConfigured()
+    ? "Se creará una sala nueva. Cuando se una otra persona, empezará la partida."
+    : "Se iniciará una partida de demostración en este dispositivo.",
+  confirmText: "Crear partida"
+};
+const leaveConfirmation = {
+  title: "¿Salir de la partida?",
+  message: "La partida terminará para ambos jugadores y se guardará el resultado actual.",
+  confirmText: "Salir y finalizar",
+  danger: true
+};
 function renderHome() {
   view.innerHTML = `
     <section class="hero"><div class="eyebrow">Estratègia · Velocitat · Competició</div>
@@ -64,7 +145,7 @@ function renderHome() {
       <section class="panel"><h2>Partides esperant rival</h2><div id="matches" class="list"><div class="empty">Carregant...</div></div></section>
     </div>
     <section class="panel"><h2>Com es juga?</h2><p class="muted">Selecciona una casella buida adjacent al teu territori. Guanyes els punts que indica la casella. Si tens almenys dues caselles pròpies al costat, obtens +2 punts extra.</p></section>`;
-  document.querySelector("#create").onclick = createNewMatch;
+  document.querySelector("#create").onclick = () => confirmAction(createConfirmation, createNewMatch);
   document.querySelector("#refresh").onclick = loadMatches;
   document.querySelector("#logout")?.addEventListener("click", () => {
     localStorage.removeItem("nc_session");
@@ -99,7 +180,11 @@ async function loadMatches() {
   try {
     const matches = await db.listWaitingMatches();
     list.innerHTML = matches.length ? matches.map(m => `<div class="match"><span>${escapeHtml(m.host_name || "Jugador")} · ${new Date(m.created_at).toLocaleTimeString()}</span><button data-join="${escapeHtml(m.id)}">Unir-me</button></div>`).join("") : '<div class="empty">No hi ha partides pendents.</div>';
-    list.querySelectorAll("[data-join]").forEach(b => b.onclick = () => joinMatch(b.dataset.join));
+    list.querySelectorAll("[data-join]").forEach(b => b.onclick = () => confirmAction({
+      title: "¿Unirte a esta partida?",
+      message: "Al unirte empezará la partida y solo habrá sitio para dos jugadores.",
+      confirmText: "Unirme"
+    }, () => joinMatch(b.dataset.join)));
   } catch (e) { list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`; }
 }
 async function createNewMatch() {
@@ -136,7 +221,12 @@ function renderLobby() {
       <p class="muted">La partida començarà quan un jugador s'uneixi des de la llista de partides disponibles.</p>
       <div class="timer">⌛</div>
     </section>`;
-  document.querySelector("#back").onclick = cancelWaitingMatch;
+  document.querySelector("#back").onclick = () => confirmAction({
+    title: "¿Cancelar la sala?",
+    message: "La sala se cerrará y ya no aparecerá entre las partidas disponibles.",
+    confirmText: "Cancelar partida",
+    danger: true
+  }, cancelWaitingMatch);
   clearInterval(lobbyTimerId);
   lobbyTimerId = setInterval(checkForOpponent, 2000);
 }
@@ -233,7 +323,7 @@ function renderGame(player, demo) {
         <div class="score red"><span>Jugador roig</span><strong>${state.scores[2]}</strong><small>${escapeHtml(state.players[2] || "Roig")}</small></div></div>
       ${finished ? "" : `<div class="board-wrap"><div class="board">${state.board.map(cell => `<button class="cell ${cell.owner === 1 ? "p1" : cell.owner === 2 ? "p2" : ""}" data-cell="${cell.id}" ${winner !== null || cell.owner ? "disabled" : ""}>${cell.value}<small>${cell.owner ? (cell.owner === 1 ? "BLAU" : "ROIG") : ""}</small></button>`).join("")}</div></div>`}
       <div class="panel" style="text-align:center;margin-top:18px">${finished ? `<h2>${winner === 0 ? "Empat!" : winner === me ? "Has guanyat!" : "Ha guanyat el rival!"}</h2><p>Resultat final: ${state.scores[1]} - ${state.scores[2]}</p><p class="muted">${state.finish_reason === "time" ? "S'ha acabat el temps." : "La partida s'ha aturat perquè un jugador ha sortit."}</p><button id="again">Tornar a l'inici</button>` : `<p class="muted">Captura caselles buides que toquen el teu territori. Bonus +2 amb dos veïns propis.</p>`}</div>`;
-    document.querySelector("#back").onclick = finished ? resetHome : () => finishMatch("player_left");
+    document.querySelector("#back").onclick = finished ? resetHome : () => confirmAction(leaveConfirmation, () => finishMatch("player_left"));
     document.querySelector("#again")?.addEventListener("click", resetHome);
     document.querySelectorAll("[data-cell]").forEach(button => button.onclick = () => makeMove(me, Number(button.dataset.cell), demo));
   };
@@ -340,6 +430,12 @@ async function makeMove(player, index, demo) {
   renderGame(player, demo);
 }
 window.addEventListener("hashchange", route);
+window.addEventListener("beforeunload", event => {
+  if (["waiting", "playing"].includes(state?.status)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
 window.addEventListener("pagehide", () => {
   if (!currentMatch || !["waiting", "playing"].includes(state?.status)) return;
   const expectedStatus = state.status;
@@ -357,12 +453,31 @@ window.addEventListener("pagehide", () => {
   }
 });
 function route() {
-  if (location.hash.startsWith("#/play")) {
-    if (!currentMatch) createNewMatch();
+  const nextHash = location.hash || "#/";
+  if (currentMatch && ["waiting", "playing"].includes(state?.status) && nextHash !== stableHash) {
+    location.hash = stableHash;
+    confirmAction({
+      ...leaveConfirmation,
+      message: state.status === "waiting"
+        ? "Si sales ahora, la sala que has creado se cerrará."
+        : leaveConfirmation.message
+    }, async () => {
+      if (state.status === "waiting") await cancelWaitingMatch();
+      else {
+        await finishMatch("player_left");
+        resetHome();
+      }
+      if (nextHash === "#/play") location.hash = "#/play";
+    });
+    return;
   }
-  else if (currentMatch?.status === "playing") finishMatch("player_left");
-  else if (currentMatch?.status === "waiting") cancelWaitingMatch();
-  else if (currentMatch?.status !== "waiting") { notice = ""; renderHome(); }
+  stableHash = nextHash;
+  if (nextHash.startsWith("#/play") && !currentMatch) {
+    confirmAction(createConfirmation, createNewMatch);
+  } else if (!currentMatch) {
+    notice = "";
+    renderHome();
+  }
 }
 userLabel.textContent = name();
 route();
