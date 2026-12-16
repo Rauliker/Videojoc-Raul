@@ -13,6 +13,8 @@ let lobbyTimerId = null;
 let notice = "";
 let currentPlayer = 1;
 let currentDemo = false;
+let channelMatchId = null;
+const presenceKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const name = () => session?.user?.email?.split("@")[0] || "Convidat";
 const token = () => session?.access_token;
 
@@ -22,7 +24,7 @@ function setSession(data) {
   userLabel.textContent = name();
 }
 function render() {
-  if (currentMatch && state?.status === "playing") renderGame(currentPlayer, currentDemo);
+  if (currentMatch && ["playing", "finished"].includes(state?.status)) renderGame(currentPlayer, currentDemo);
   else if (currentMatch && state?.status === "waiting") renderLobby();
   else renderHome();
 }
@@ -30,11 +32,13 @@ function show(message) { notice = message; render(); }
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 }
-function home() {
+function resetHome() {
   currentMatch = null;
   state = null;
+  notice = "";
   if (channel) channel.close();
   channel = null;
+  channelMatchId = null;
   clearInterval(timerId);
   clearInterval(lobbyTimerId);
   lobbyTimerId = null;
@@ -132,9 +136,38 @@ function renderLobby() {
       <p class="muted">La partida començarà quan un jugador s'uneixi des de la llista de partides disponibles.</p>
       <div class="timer">⌛</div>
     </section>`;
-  document.querySelector("#back").onclick = home;
+  document.querySelector("#back").onclick = cancelWaitingMatch;
   clearInterval(lobbyTimerId);
   lobbyTimerId = setInterval(checkForOpponent, 2000);
+}
+async function cancelWaitingMatch() {
+  const match = currentMatch;
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = null;
+  let errorMessage = "";
+  if (match && !currentDemo && match.id !== "demo") {
+    try {
+      const saved = await db.finishMatch(match.id, { ...state, status: "finished", finish_reason: "host_left" }, token(), { expectedStatus: "waiting" });
+      if (!saved) {
+        const row = await db.fetchMatch(match.id, token());
+        if (row?.status === "playing" && row.state?.status === "playing") {
+          currentMatch = { id: row.id, ...row.state };
+          state = currentMatch;
+          currentPlayer = 1;
+          currentDemo = false;
+          await finishMatch("player_left");
+          return;
+        }
+      }
+    } catch (e) {
+      errorMessage = e.message;
+    }
+  }
+  resetHome();
+  if (errorMessage) {
+    notice = errorMessage;
+    renderHome();
+  }
 }
 async function checkForOpponent() {
   if (!currentMatch || state?.status !== "waiting") return;
@@ -148,7 +181,7 @@ async function checkForOpponent() {
       show("La partida ja no existeix.");
       return;
     }
-    if (row.state?.status === "playing") {
+    if (["playing", "finished"].includes(row.state?.status)) {
       clearInterval(lobbyTimerId);
       lobbyTimerId = null;
       currentMatch = { id: row.id, ...row.state };
@@ -172,7 +205,7 @@ async function joinMatch(id) {
     match.status = "playing";
     match.started_at = Date.now();
     match.ends_at = Date.now() + DURATION_SECONDS * 1000;
-    await db.updateMatch(id, { status: "playing", state: match }, token());
+    if (!await db.claimMatch(id, match, token())) throw new Error("Aquesta partida ja té un rival o ha finalitzat.");
     currentMatch = match;
     state = match;
     currentPlayer = 2;
@@ -190,38 +223,102 @@ function renderGame(player, demo) {
   lobbyTimerId = null;
   const paint = () => {
     const left = Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000));
-    const winner = left === 0 ? getWinner(state.scores) : null;
+    const finished = state.status === "finished";
+    const winner = finished ? state.winner : left === 0 ? getWinner(state.scores) : null;
     view.innerHTML = `
-      <div class="row" style="justify-content:space-between"><button class="secondary" id="back">← Inici</button><span class="muted">${demo ? "Mode demostració" : "Partida en línia"} · Jugues amb ${me === 1 ? "blau" : "roig"}</span></div>
-      <div class="hero"><div class="eyebrow">Conquesta el tauler</div><div class="timer">${left}s</div></div>
+      <div class="row" style="justify-content:space-between"><button class="secondary" id="back">${finished ? "← Inici" : "Sortir i finalitzar"}</button><span class="muted">${demo ? "Mode demostració" : "Partida en línia"} · Jugues amb ${me === 1 ? "blau" : "roig"}</span></div>
+      ${notice ? `<div class="notice${finished ? " result-notice" : " remote-update"}" aria-live="polite">${escapeHtml(notice)}</div>` : ""}
+      <div class="hero"><div class="eyebrow">${finished ? "Partida finalitzada" : "Conquesta el tauler"}</div><div class="timer">${finished ? "Final" : `${left}s`}</div></div>
       <div class="scorebar"><div class="score blue"><span>Jugador blau</span><strong>${state.scores[1]}</strong><small>${escapeHtml(state.players[1] || "Blau")}</small></div>
         <div class="score red"><span>Jugador roig</span><strong>${state.scores[2]}</strong><small>${escapeHtml(state.players[2] || "Roig")}</small></div></div>
-      <div class="board-wrap"><div class="board">${state.board.map(cell => `<button class="cell ${cell.owner === 1 ? "p1" : cell.owner === 2 ? "p2" : ""}" data-cell="${cell.id}" ${winner !== null || cell.owner ? "disabled" : ""}>${cell.value}<small>${cell.owner ? (cell.owner === 1 ? "BLAU" : "ROIG") : ""}</small></button>`).join("")}</div></div>
-      <div class="panel" style="text-align:center;margin-top:18px">${winner !== null ? `<h2>${winner === 0 ? "Empat!" : winner === me ? "Has guanyat!" : "Ha guanyat el rival!"}</h2><p>Resultat: ${state.scores[1]} - ${state.scores[2]}</p><button id="again">Tornar a l'inici</button>` : `<p class="muted">Captura caselles buides que toquen el teu territori. Bonus +2 amb dos veïns propis.</p>`}</div>`;
-    document.querySelector("#back").onclick = home;
-    document.querySelector("#again")?.addEventListener("click", home);
+      ${finished ? "" : `<div class="board-wrap"><div class="board">${state.board.map(cell => `<button class="cell ${cell.owner === 1 ? "p1" : cell.owner === 2 ? "p2" : ""}" data-cell="${cell.id}" ${winner !== null || cell.owner ? "disabled" : ""}>${cell.value}<small>${cell.owner ? (cell.owner === 1 ? "BLAU" : "ROIG") : ""}</small></button>`).join("")}</div></div>`}
+      <div class="panel" style="text-align:center;margin-top:18px">${finished ? `<h2>${winner === 0 ? "Empat!" : winner === me ? "Has guanyat!" : "Ha guanyat el rival!"}</h2><p>Resultat final: ${state.scores[1]} - ${state.scores[2]}</p><p class="muted">${state.finish_reason === "time" ? "S'ha acabat el temps." : "La partida s'ha aturat perquè un jugador ha sortit."}</p><button id="again">Tornar a l'inici</button>` : `<p class="muted">Captura caselles buides que toquen el teu territori. Bonus +2 amb dos veïns propis.</p>`}</div>`;
+    document.querySelector("#back").onclick = finished ? resetHome : () => finishMatch("player_left");
+    document.querySelector("#again")?.addEventListener("click", resetHome);
     document.querySelectorAll("[data-cell]").forEach(button => button.onclick = () => makeMove(me, Number(button.dataset.cell), demo));
   };
   paint();
-  if (channel) channel.close();
-  if (!demo && currentMatch.id !== "demo") {
+  if (channel && channelMatchId !== currentMatch.id) {
+    channel.close();
+    channel = null;
+    channelMatchId = null;
+  }
+  if (!demo && currentMatch.id !== "demo" && state.status === "playing" && !channel) {
+    channelMatchId = currentMatch.id;
     channel = db.subscribeToMatch(currentMatch.id, incoming => {
-      if (incoming?.state && incoming.state.version > state.version) {
+      if (incoming?.presenceLeave && state?.status === "playing") {
+        finishMatch("opponent_left");
+      } else if (incoming?.state && incoming.state.status === "finished") {
         state = incoming.state;
         currentMatch = { ...currentMatch, ...incoming.state };
-        paint();
+        notice = incoming.state.finish_reason === "time" ? "El temps s'ha acabat. Resultat final:" : "El rival ha sortit. Partida finalitzada:";
+        renderGame(currentPlayer, currentDemo);
+      } else if (incoming?.state && incoming.state.version > state.version) {
+        state = incoming.state;
+        currentMatch = { ...currentMatch, ...incoming.state };
+        notice = "El rival ha actualitzat la partida.";
+        renderGame(currentPlayer, currentDemo);
       }
-    }, token());
+    }, token(), presenceKey, currentPlayer);
+  }
+  if (state.status === "finished" && channel) {
+    channel.close();
+    channel = null;
+    channelMatchId = null;
   }
   clearInterval(timerId);
-  timerId = setInterval(() => {
-    if (state && isGameOver(state.ends_at)) { clearInterval(timerId); paint(); }
+  timerId = state.status === "finished" ? null : setInterval(() => {
+    if (state?.status === "playing" && isGameOver(state.ends_at)) {
+      clearInterval(timerId);
+      finishMatch("time");
+    }
     else if (document.querySelector(".timer")) document.querySelector(".timer").textContent = `${Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000))}s`;
   }, 250);
+}
+async function finishMatch(reason, { keepalive = false, renderResult = true } = {}) {
+  if (!currentMatch || state?.status !== "playing") return;
+  const finishedState = {
+    ...state,
+    status: "finished",
+    finish_reason: reason,
+    finished_at: Date.now(),
+    winner: getWinner(state.scores)
+  };
+  state = currentMatch = finishedState;
+  if (channel) {
+    channel.send({ state: finishedState });
+    channel.close();
+    channel = null;
+    channelMatchId = null;
+  }
+  clearInterval(timerId);
+  if (renderResult) {
+    notice = reason === "time" ? "S'ha acabat el temps. Resultat final:" : "Partida finalitzada perquè un jugador ha sortit.";
+    renderGame(currentPlayer, currentDemo);
+  }
+  if (!currentDemo && currentMatch.id !== "demo") {
+    try {
+      const saved = await db.finishMatch(currentMatch.id, finishedState, token(), { keepalive });
+      if (!saved) {
+        const row = await db.fetchMatch(currentMatch.id, token());
+        if (row?.state?.status === "finished") {
+          state = currentMatch = { id: row.id, ...row.state };
+          if (renderResult) renderGame(currentPlayer, currentDemo);
+        } else {
+          notice = "No s'ha pogut desar el final de la partida. Actualitza per tornar-ho a provar.";
+          if (renderResult) renderGame(currentPlayer, currentDemo);
+        }
+      }
+    } catch (e) {
+      notice = `No s'ha pogut desar el final de la partida: ${e.message}`;
+      if (renderResult) renderGame(currentPlayer, currentDemo);
+    }
+  }
 }
 async function makeMove(player, index, demo) {
   const result = captureCell(state.board, player, index);
   if (!result.ok || isGameOver(state.ends_at)) return;
+  notice = "";
   state = { ...state, board: result.board, scores: { ...state.scores, [player]: state.scores[player] + result.points }, version: state.version + 1 };
   currentMatch = state;
   if (demo) {
@@ -243,11 +340,29 @@ async function makeMove(player, index, demo) {
   renderGame(player, demo);
 }
 window.addEventListener("hashchange", route);
+window.addEventListener("pagehide", () => {
+  if (!currentMatch || !["waiting", "playing"].includes(state?.status)) return;
+  const expectedStatus = state.status;
+  const finishedState = {
+    ...state,
+    status: "finished",
+    finish_reason: expectedStatus === "waiting" ? "host_left" : "player_left",
+    finished_at: Date.now(),
+    winner: getWinner(state.scores)
+  };
+  channel?.send({ state: finishedState });
+  if (!currentDemo && currentMatch.id !== "demo") {
+    db.finishMatch(currentMatch.id, finishedState, token(), { expectedStatus, keepalive: true })
+      .catch(error => console.error("No s'ha pogut finalitzar la partida en sortir:", error));
+  }
+});
 function route() {
   if (location.hash.startsWith("#/play")) {
     if (!currentMatch) createNewMatch();
   }
-  else { notice = ""; renderHome(); }
+  else if (currentMatch?.status === "playing") finishMatch("player_left");
+  else if (currentMatch?.status === "waiting") cancelWaitingMatch();
+  else if (currentMatch?.status !== "waiting") { notice = ""; renderHome(); }
 }
 userLabel.textContent = name();
 route();

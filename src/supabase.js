@@ -58,11 +58,30 @@ export async function createMatch(match, token) {
 }
 
 export async function updateMatch(id, patch, token) {
-  return request(`matches?id=eq.${encodeURIComponent(id)}`, {
+  return request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.playing`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify(patch)
   }, token);
+}
+
+export async function claimMatch(id, state, token) {
+  const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.waiting`, {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ status: "playing", state })
+  }, token);
+  return rows.length > 0;
+}
+
+export async function finishMatch(id, state, token, { expectedStatus = "playing", keepalive = false } = {}) {
+  const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.${encodeURIComponent(expectedStatus)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ status: "finished", state }),
+    keepalive
+  }, token);
+  return rows.length > 0;
 }
 
 export async function fetchMatch(id, token) {
@@ -70,7 +89,7 @@ export async function fetchMatch(id, token) {
   return rows[0] || null;
 }
 
-export function subscribeToMatch(matchId, onEvent, accessToken = key) {
+export function subscribeToMatch(matchId, onEvent, accessToken = key, presenceKey = "", player = null) {
   if (!isConfigured()) return { close() {} };
   const wsUrl = url.replace("https://", "wss://").replace("http://", "ws://");
   const socket = new WebSocket(`${wsUrl}/realtime/v1/websocket?apikey=${encodeURIComponent(key)}&vsn=1.0.0`);
@@ -79,7 +98,7 @@ export function subscribeToMatch(matchId, onEvent, accessToken = key) {
   socket.addEventListener("open", () => {
     socket.send(JSON.stringify({
       topic, event: "phx_join", payload: {
-        config: { broadcast: { ack: false, self: false }, presence: { key: "" },
+        config: { broadcast: { ack: false, self: false }, presence: { key: presenceKey },
           postgres_changes: [], private: false },
         access_token: accessToken || key
       }, ref: "1"
@@ -93,6 +112,17 @@ export function subscribeToMatch(matchId, onEvent, accessToken = key) {
     try {
       const msg = JSON.parse(event.data);
       if (msg.event === "broadcast" && msg.payload?.payload) onEvent(msg.payload.payload);
+      if (msg.event === "phx_reply" && msg.ref === "1" && msg.payload?.status === "ok" && player !== null) {
+        socket.send(JSON.stringify({
+          topic, event: "presence",
+          payload: { event: "track", payload: { player } },
+          ref: String(Date.now())
+        }));
+      }
+      if (msg.event === "presence_diff" && msg.payload?.leaves) {
+        const departed = Object.keys(msg.payload.leaves).filter(key => key !== presenceKey);
+        if (departed.length) onEvent({ presenceLeave: true });
+      }
     } catch { /* Ignore malformed frames. */ }
   });
   return {
