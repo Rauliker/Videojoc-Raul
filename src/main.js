@@ -14,6 +14,7 @@ let notice = "";
 let currentPlayer = 1;
 let currentDemo = false;
 let channelMatchId = null;
+let scorePulseUntil = 0;
 let stableHash = location.hash || "#/";
 let confirmationOpen = false;
 let actionInProgress = false;
@@ -315,11 +316,12 @@ function renderGame(player, demo) {
     const left = Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000));
     const finished = state.status === "finished";
     const winner = finished ? state.winner : left === 0 ? getWinner(state.scores) : null;
+    const visibleNotice = finished || !notice.includes("actualizado la partida") ? notice : "";
     view.innerHTML = `
       <div class="row" style="justify-content:space-between"><button class="secondary" id="back">${finished ? "← Inici" : "Sortir i finalitzar"}</button><span class="muted">${demo ? "Mode demostració" : "Partida en línia"} · Jugues amb ${me === 1 ? "blau" : "roig"}</span></div>
-      ${notice ? `<div class="notice${finished ? " result-notice" : " remote-update"}" aria-live="polite">${escapeHtml(notice)}</div>` : ""}
+      ${visibleNotice ? `<div class="notice${finished ? " result-notice" : ""}" aria-live="polite">${escapeHtml(visibleNotice)}</div>` : ""}
       <div class="hero"><div class="eyebrow">${finished ? "Partida finalitzada" : "Conquesta el tauler"}</div><div class="timer">${finished ? "Final" : `${left}s`}</div></div>
-      <div class="scorebar"><div class="score blue"><span>Jugador blau</span><strong>${state.scores[1]}</strong><small>${escapeHtml(state.players[1] || "Blau")}</small></div>
+      <div class="scorebar${Date.now() < scorePulseUntil ? " score-pulse" : ""}"><div class="score blue"><span>Jugador blau</span><strong>${state.scores[1]}</strong><small>${escapeHtml(state.players[1] || "Blau")}</small></div>
         <div class="score red"><span>Jugador roig</span><strong>${state.scores[2]}</strong><small>${escapeHtml(state.players[2] || "Roig")}</small></div></div>
       ${finished ? "" : `<div class="board-wrap"><div class="board">${state.board.map(cell => `<button class="cell ${cell.owner === 1 ? "p1" : cell.owner === 2 ? "p2" : ""}" data-cell="${cell.id}" ${winner !== null || cell.owner ? "disabled" : ""}>${cell.value}<small>${cell.owner ? (cell.owner === 1 ? "BLAU" : "ROIG") : ""}</small></button>`).join("")}</div></div>`}
       <div class="panel" style="text-align:center;margin-top:18px">${finished ? `<h2>${winner === 0 ? "Empat!" : winner === me ? "Has guanyat!" : "Ha guanyat el rival!"}</h2><p>Resultat final: ${state.scores[1]} - ${state.scores[2]}</p><p class="muted">${state.finish_reason === "time" ? "S'ha acabat el temps." : "La partida s'ha aturat perquè un jugador ha sortit."}</p><button id="again">Tornar a l'inici</button>` : `<p class="muted">Captura caselles buides que toquen el teu territori. Bonus +2 amb dos veïns propis.</p>`}</div>`;
@@ -336,11 +338,13 @@ function renderGame(player, demo) {
   if (!demo && currentMatch.id !== "demo" && state.status === "playing" && !channel) {
     channelMatchId = currentMatch.id;
     channel = db.subscribeToMatch(currentMatch.id, incoming => {
+      if (incoming?.state && incoming.state.version > state.version) scorePulseUntil = Date.now() + 600;
       if (incoming?.presenceLeave && state?.status === "playing") {
         finishMatch("opponent_left");
       } else if (incoming?.state && incoming.state.status === "finished") {
         state = incoming.state;
         currentMatch = { ...currentMatch, ...incoming.state };
+        scorePulseUntil = Date.now() + 600;
         notice = incoming.state.finish_reason === "time" ? "El temps s'ha acabat. Resultat final:" : "El rival ha sortit. Partida finalitzada:";
         renderGame(currentPlayer, currentDemo);
       } else if (incoming?.state && incoming.state.version > state.version) {
