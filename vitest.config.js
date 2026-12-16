@@ -4,8 +4,14 @@ export default defineConfig({
     environment: "node",
     coverage: {
       provider: "v8",
-      include: ["src/game.js", "src/supabase.js"],
-      reporter: ["text", "html"]
+      include: ["src/domain/game.js", "src/infrastructure/supabase/**/*.js"],
+      reporter: ["text", "html"],
+      thresholds: {
+        statements: 100,
+        branches: 100,
+        functions: 100,
+        lines: 100
+      }
     }
   }
 });

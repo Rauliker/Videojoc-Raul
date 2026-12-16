@@ -1,6 +1,11 @@
+/**
+ * Reglas puras del juego: dimensiones, movimientos válidos, puntuación y final.
+ * Este módulo no depende de la interfaz ni del servidor.
+ */
 export const SIZE = 8;
 export const DURATION_SECONDS = 60;
 
+/** Crea el tablero inicial; el generador inyectable permite pruebas deterministas. */
 export function createBoard(random = Math.random) {
   return Array.from({ length: SIZE * SIZE }, (_, index) => ({
     id: index,
@@ -9,6 +14,7 @@ export function createBoard(random = Math.random) {
   }));
 }
 
+/** Devuelve los vecinos ortogonales que existen dentro del tablero. */
 export function neighbours(index) {
   const row = Math.floor(index / SIZE);
   const col = index % SIZE;
@@ -20,6 +26,7 @@ export function neighbours(index) {
   ];
 }
 
+/** Comprueba que una casilla vacía toque al menos una casilla del jugador. */
 export function canCapture(board, player, index) {
   if (!Array.isArray(board) || board.length !== SIZE * SIZE) return false;
   if (![1, 2].includes(player) || !Number.isInteger(index) || index < 0 || index >= board.length) return false;
@@ -27,6 +34,7 @@ export function canCapture(board, player, index) {
   return neighbours(index).some(i => board[i].owner === player);
 }
 
+/** Captura una casilla sin mutar el tablero original y calcula su puntuación. */
 export function captureCell(board, player, index) {
   if (!canCapture(board, player, index)) return { ok: false, board, points: 0, reason: "invalid-move" };
   const adjacentOwned = neighbours(index).filter(i => board[i].owner === player).length;
@@ -35,11 +43,13 @@ export function captureCell(board, player, index) {
   return { ok: true, board: next, points, bonus: adjacentOwned >= 2 ? 2 : 0 };
 }
 
+/** Devuelve 1 o 2 según la puntuación, o 0 si hay empate. */
 export function getWinner(scores) {
   if (scores[1] === scores[2]) return 0;
   return scores[1] > scores[2] ? 1 : 2;
 }
 
+/** Indica si el plazo de la partida ha terminado. */
 export function isGameOver(endsAt, now = Date.now()) {
   return now >= endsAt;
 }

@@ -1,106 +1,6 @@
-const url = import.meta.env.VITE_SUPABASE_URL?.replace(/\/$/, "");
-const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+import { isConfigured, key, url } from "./config.js";
 
-export function isConfigured() {
-  return Boolean(url && key && !url.includes("YOUR_PROJECT") && !key.includes("YOUR_SUPABASE"));
-}
-
-async function request(path, options = {}, token = key) {
-  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
-  const response = await fetch(`${url}/rest/v1/${path}`, {
-    ...options,
-    headers: {
-      apikey: key,
-      Authorization: `Bearer ${token || key}`,
-      "Content-Type": "application/json",
-      ...(options.headers || {})
-    }
-  });
-  if (!response.ok) throw new Error(`Supabase error ${response.status}: ${await response.text()}`);
-  return response.status === 204 ? null : response.json();
-}
-
-export async function signUp(email, password) {
-  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
-  const response = await fetch(`${url}/auth/v1/signup`, {
-    method: "POST",
-    headers: { apikey: key, "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password })
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.msg || data.message || "No s'ha pogut registrar");
-  return data;
-}
-
-export async function signIn(email, password) {
-  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
-  const response = await fetch(`${url}/auth/v1/token?grant_type=password`, {
-    method: "POST",
-    headers: { apikey: key, "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password })
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.msg || data.message || "Credencials incorrectes");
-  return data;
-}
-
-export async function listWaitingMatches() {
-  return request("matches?status=eq.waiting&select=id,created_at,host_name&order=created_at.desc");
-}
-
-export async function listFinishedMatches(playerId, token) {
-  const participantFilter = encodeURIComponent(`(player1_id.eq.${playerId},player2_id.eq.${playerId})`);
-  return request(`matches?status=eq.finished&or=${participantFilter}&select=id,created_at,host_name,player1_id,player2_id,finished_at,finish_reason,left_player,state&order=finished_at.desc.nullslast`, {}, token);
-}
-
-export async function createMatch(match, token) {
-  const rows = await request("matches", {
-    method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify(match)
-  }, token);
-  return rows[0];
-}
-
-export async function updateMatch(id, patch, token) {
-  return request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.playing`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify(patch)
-  }, token);
-}
-
-export async function claimMatch(id, state, token, player2Id) {
-  const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.waiting`, {
-    method: "PATCH",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ status: "playing", state, ...(player2Id ? { player2_id: player2Id } : {}) })
-  }, token);
-  return rows.length > 0;
-}
-
-export async function finishMatch(id, state, token, { expectedStatus = "playing", keepalive = false } = {}) {
-  const finishedAt = state.finished_at ? new Date(state.finished_at).toISOString() : new Date().toISOString();
-  const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.${encodeURIComponent(expectedStatus)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({
-      status: "finished",
-      state,
-      finished_at: finishedAt,
-      finish_reason: state.finish_reason || null,
-      left_player: state.left_player ?? null
-    }),
-    keepalive
-  }, token);
-  return rows.length > 0;
-}
-
-export async function fetchMatch(id, token) {
-  const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&select=*`, {}, token);
-  return rows[0] || null;
-}
-
+/** Gestiona las suscripciones WebSocket del lobby y las partidas. */
 export function subscribeToLobby(onChange, onSubscribed, accessToken = key) {
   if (!isConfigured()) return { close() {} };
   const wsUrl = url.replace("https://", "wss://").replace("http://", "ws://");
@@ -193,6 +93,7 @@ export function subscribeToLobby(onChange, onSubscribed, accessToken = key) {
   };
 }
 
+/** Abre un canal de estado y presencia para una partida concreta. */
 export function subscribeToMatch(matchId, onEvent, accessToken = key, presenceKey = "", player = null) {
   if (!isConfigured()) return { close() {} };
   const wsUrl = url.replace("https://", "wss://").replace("http://", "ws://");
@@ -227,7 +128,7 @@ export function subscribeToMatch(matchId, onEvent, accessToken = key, presenceKe
         const departed = Object.keys(msg.payload.leaves).filter(key => key !== presenceKey);
         if (departed.length) onEvent({ presenceLeave: true });
       }
-    } catch { /* Ignore malformed frames. */ }
+    } catch { /* Ignora tramas WebSocket malformadas. */ }
   });
   return {
     send(payload) {

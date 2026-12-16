@@ -1,7 +1,14 @@
 import "./style.css";
-import { createBoard, captureCell, getWinner, isGameOver, DURATION_SECONDS } from "./game.js";
-import * as db from "./supabase.js";
+import { createBoard, captureCell, getWinner, isGameOver, DURATION_SECONDS } from "./domain/game.js";
+import * as db from "./infrastructure/supabase/index.js";
+import { createConfirmAction } from "./presentation/confirm-dialog.js";
+import { escapeHtml } from "./presentation/escape-html.js";
+import { renderGameView } from "./presentation/views/game.js";
+import { renderHistoryMatches, renderHistoryView } from "./presentation/views/history.js";
+import { renderHomeView } from "./presentation/views/home.js";
+import { renderLobbyView } from "./presentation/views/lobby.js";
 
+/** Punto de composición de la aplicación: coordina vistas, reglas y adaptadores. */
 const view = document.querySelector("#view");
 const userLabel = document.querySelector("#user-label");
 let session = JSON.parse(localStorage.getItem("nc_session") || "null");
@@ -19,11 +26,11 @@ let currentDemo = false;
 let channelMatchId = null;
 let scorePulseUntil = 0;
 let stableHash = location.hash || "#/";
-let confirmationOpen = false;
-let actionInProgress = false;
 const presenceKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+const confirmAction = createConfirmAction(view);
 const name = () => session?.user?.email?.split("@")[0] || "Convidat";
 const token = () => session?.access_token;
+/** Conserva una identidad estable cuando la persona juega como invitada. */
 function playerId() {
   if (session?.user?.id) return session.user.id;
   let guestId = localStorage.getItem("nc_guest_id");
@@ -34,21 +41,22 @@ function playerId() {
   return guestId;
 }
 
+/** Persiste la sesión de Supabase y actualiza la etiqueta de cuenta. */
 function setSession(data) {
   session = data;
   localStorage.setItem("nc_session", JSON.stringify(data));
   userLabel.textContent = name();
 }
+/** Selecciona la vista activa según el estado de navegación y de la partida. */
 function render() {
   if (currentMatch && ["playing", "finished"].includes(state?.status)) renderGame(currentPlayer, currentDemo);
   else if (currentMatch && state?.status === "waiting") renderLobby();
   else if (location.hash.startsWith("#/history")) renderHistory();
   else renderHome();
 }
+/** Muestra un aviso y vuelve a pintar la vista actual. */
 function show(message) { notice = message; render(); }
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
-}
+/** Limpia la partida activa, sus temporizadores y vuelve a la pantalla inicial. */
 function resetHome() {
   currentMatch = null;
   state = null;
@@ -62,70 +70,6 @@ function resetHome() {
   stableHash = "#/";
   location.hash = "/";
   renderHome();
-}
-function askConfirmation({ title, message, confirmText, cancelText = "Cancelar", danger = false }) {
-  if (confirmationOpen) return Promise.resolve(false);
-  confirmationOpen = true;
-  return new Promise(resolve => {
-    const previousFocus = document.activeElement;
-    const overlay = document.createElement("div");
-    overlay.className = "confirm-backdrop";
-    overlay.innerHTML = `
-      <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" tabindex="-1">
-        <div class="eyebrow">Confirmación</div>
-        <h2 id="confirm-title">${escapeHtml(title)}</h2>
-        <p id="confirm-message">${escapeHtml(message)}</p>
-        <div class="confirm-actions">
-          <button type="button" class="secondary" data-cancel>${escapeHtml(cancelText)}</button>
-          <button type="button" class="${danger ? "danger" : ""}" data-confirm>${escapeHtml(confirmText)}</button>
-        </div>
-      </section>`;
-    const cancelButton = overlay.querySelector("[data-cancel]");
-    const confirmButton = overlay.querySelector("[data-confirm]");
-    let resolved = false;
-    const close = confirmed => {
-      if (resolved) return;
-      resolved = true;
-      confirmationOpen = false;
-      overlay.remove();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-      resolve(confirmed);
-    };
-    cancelButton.addEventListener("click", () => close(false));
-    confirmButton.addEventListener("click", () => close(true));
-    overlay.addEventListener("click", event => {
-      if (event.target === overlay) close(false);
-    });
-    overlay.addEventListener("keydown", event => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close(false);
-      }
-      if (event.key === "Tab") {
-        const backwards = event.shiftKey && document.activeElement === cancelButton;
-        const forwards = !event.shiftKey && document.activeElement === confirmButton;
-        if (backwards) {
-          event.preventDefault();
-          confirmButton.focus();
-        } else if (forwards) {
-          event.preventDefault();
-          cancelButton.focus();
-        }
-      }
-    });
-    view.append(overlay);
-    cancelButton.focus();
-  });
-}
-async function confirmAction(options, action) {
-  if (actionInProgress) return;
-  if (!await askConfirmation(options)) return;
-  actionInProgress = true;
-  try {
-    await action();
-  } finally {
-    actionInProgress = false;
-  }
 }
 const createConfirmation = {
   title: "¿Crear una partida?",
@@ -141,24 +85,7 @@ const leaveConfirmation = {
   danger: true
 };
 function renderHome() {
-  view.innerHTML = `
-    <section class="hero"><div class="eyebrow">Estratègia · Velocitat · Competició</div>
-      <h1>NUMBER <span>CLASH</span>.io</h1>
-      <p>Conquereix caselles, suma punts i supera el teu rival. Tens 60 segons. Cada segon compta.</p>
-      <div class="row" style="justify-content:center"><button id="create">Crear partida</button><button class="secondary" id="refresh">Actualitzar partides</button></div>
-    </section>
-    ${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ""}
-    <div class="split">
-      <section class="panel"><h2>Compte</h2>
-        ${session ? `<p>Has iniciat sessió com <b>${escapeHtml(name())}</b>.</p><button class="secondary" id="logout">Tancar sessió</button>` : `
-          <label>Correu electrònic</label><input id="email" type="email" placeholder="tu@exemple.com">
-          <label>Contrasenya</label><input id="password" type="password" placeholder="Mínim 6 caràcters">
-          <div class="row"><button id="login">Entrar</button><button class="secondary" id="register">Registrar-me</button></div>`}
-        <p class="muted">També pots jugar com a convidat en mode demostració.</p>
-      </section>
-      <section class="panel"><h2>Partides esperant rival</h2><div id="matches" class="list"><div class="empty">Carregant...</div></div></section>
-    </div>
-    <section class="panel"><h2>Com es juga?</h2><p class="muted">Selecciona una casella buida adjacent al teu territori. Guanyes els punts que indica la casella. Si tens almenys dues caselles pròpies al costat, obtens +2 punts extra.</p></section>`;
+  view.innerHTML = renderHomeView({ notice, session, name: name() });
   document.querySelector("#create").onclick = () => confirmAction(createConfirmation, createNewMatch);
   document.querySelector("#refresh").onclick = loadMatches;
   document.querySelector("#logout")?.addEventListener("click", () => {
@@ -181,6 +108,7 @@ function renderHome() {
   }
   loadMatches();
 }
+/** Autentica o registra la cuenta y transforma errores del adaptador en avisos. */
 async function auth(kind) {
   try {
     const email = document.querySelector("#email").value.trim();
@@ -194,6 +122,7 @@ async function auth(kind) {
         : "Registre correcte. Revisa el correu per confirmar el compte i després inicia sessió.");
   } catch (e) { show(e.message); }
 }
+/** Actualiza el listado de salas sin permitir que respuestas antiguas lo reemplacen. */
 async function loadMatches() {
   const requestId = ++matchesRequestId;
   const list = document.querySelector("#matches");
@@ -215,14 +144,13 @@ async function loadMatches() {
     if (requestId === matchesRequestId) list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
   }
 }
+/** Presenta el historial y conecta su acción de actualización. */
 function renderHistory() {
-  view.innerHTML = `
-    <div class="row history-heading"><div><div class="eyebrow">Tus resultados</div><h1>Historial</h1></div><button class="secondary" id="history-refresh">Actualizar</button></div>
-    ${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ""}
-    <div id="history-list" class="history-list"><div class="empty">Cargando historial...</div></div>`;
+  view.innerHTML = renderHistoryView(notice);
   document.querySelector("#history-refresh").onclick = loadHistory;
   loadHistory();
 }
+/** Carga las partidas finalizadas y delega su presentación a la vista. */
 async function loadHistory() {
   const list = document.querySelector("#history-list");
   if (!list) return;
@@ -232,33 +160,12 @@ async function loadHistory() {
   }
   try {
     const matches = await db.listFinishedMatches(playerId(), token());
-    const playedMatches = matches.filter(match => match.state?.started_at && match.state?.status === "finished");
-    list.innerHTML = playedMatches.length ? playedMatches.map(match => {
-      const matchState = match.state;
-      const ownPlayer = match.player1_id === playerId() ? 1 : 2;
-      const opponent = 3 - ownPlayer;
-      const winner = matchState.winner ?? getWinner(matchState.scores);
-      const result = winner === 0 ? "draw" : winner === ownPlayer ? "win" : "loss";
-      const resultText = result === "draw" ? "Empate" : result === "win" ? "Victoria" : "Derrota";
-      const leftName = matchState.players?.[match.left_player || matchState.left_player] || "Un jugador";
-      const finishText = match.finish_reason === "time" || matchState.finish_reason === "time"
-        ? "Finalizada por tiempo"
-        : (match.left_player || matchState.left_player)
-          ? `${leftName} se retiró`
-          : "Partida finalizada";
-      const finishedAt = match.finished_at || matchState.finished_at || match.created_at;
-      return `<article class="history-card ${result}">
-        <div class="history-card-heading"><strong>${resultText}</strong><time>${new Date(finishedAt).toLocaleString()}</time></div>
-        <div class="history-score"><span>${escapeHtml(matchState.players?.[ownPlayer] || "Tú")} <b>${matchState.scores?.[ownPlayer] ?? 0}</b></span>
-          <span class="history-separator">—</span>
-          <span>${escapeHtml(matchState.players?.[opponent] || "Rival")} <b>${matchState.scores?.[opponent] ?? 0}</b></span></div>
-        <p>${escapeHtml(finishText)}</p>
-      </article>`;
-    }).join("") : '<div class="empty">Todavía no tienes partidas finalizadas.</div>';
+    list.innerHTML = renderHistoryMatches(matches, playerId(), getWinner);
   } catch (e) {
     list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
   }
 }
+/** Crea una sala en Supabase o inicia una partida local de demostración. */
 async function createNewMatch() {
   const board = createBoard();
   const initial = { board, scores: { 1: 0, 2: 0 }, players: { 1: name(), 2: "Esperant rival" },
@@ -282,17 +189,10 @@ async function createNewMatch() {
     renderLobby();
   } catch (e) { show(e.message); }
 }
+/** Muestra la sala pendiente y comienza la comprobación de oponentes. */
 function renderLobby() {
   clearInterval(timerId);
-  view.innerHTML = `
-    <div class="row"><button class="secondary" id="back">← Inici</button></div>
-    ${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ""}
-    <section class="panel" style="text-align:center">
-      <div class="eyebrow">Partida creada</div>
-      <h2>Esperant rival...</h2>
-      <p class="muted">La partida començarà quan un jugador s'uneixi des de la llista de partides disponibles.</p>
-      <div class="timer">⌛</div>
-    </section>`;
+  view.innerHTML = renderLobbyView(notice);
   document.querySelector("#back").onclick = () => confirmAction({
     title: "¿Cancelar la sala?",
     message: "La sala se cerrará y ya no aparecerá entre las partidas disponibles.",
@@ -302,6 +202,7 @@ function renderLobby() {
   clearInterval(lobbyTimerId);
   lobbyTimerId = setInterval(checkForOpponent, 2000);
 }
+/** Cancela una sala pendiente, contemplando la carrera con la unión de rival. */
 async function cancelWaitingMatch() {
   const match = currentMatch;
   clearInterval(lobbyTimerId);
@@ -333,6 +234,7 @@ async function cancelWaitingMatch() {
     renderHome();
   }
 }
+/** Comprueba si la sala pendiente recibió un rival o dejó de existir. */
 async function checkForOpponent() {
   if (!currentMatch || state?.status !== "waiting") return;
   try {
@@ -359,6 +261,7 @@ async function checkForOpponent() {
     if (message) message.textContent = notice;
   }
 }
+/** Valida y reclama una sala pendiente antes de entrar como segundo jugador. */
 async function joinMatch(id) {
   try {
     const row = await db.fetchMatch(id, token());
@@ -378,6 +281,7 @@ async function joinMatch(id) {
     renderGame(2, false);
   } catch (e) { show(e.message); }
 }
+/** Dibuja el estado del juego y mantiene las suscripciones/timers activos. */
 function renderGame(player, demo) {
   state = currentMatch;
   const me = player;
@@ -389,21 +293,15 @@ function renderGame(player, demo) {
     const left = Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000));
     const finished = state.status === "finished";
     const winner = finished ? state.winner : left === 0 ? getWinner(state.scores) : null;
-    const leftPlayerName = state.players?.[state.left_player] || "Un jugador";
-    const finishText = state.finish_reason === "time"
-      ? "Se ha acabado el tiempo."
-      : state.left_player
-        ? `${leftPlayerName} se ha retirado.`
-        : "La partida ha finalizado.";
-    const visibleNotice = finished || !notice.includes("actualizado la partida") ? notice : "";
-    view.innerHTML = `
-      <div class="row" style="justify-content:space-between"><button class="secondary" id="back">${finished ? "← Inici" : "Sortir i finalitzar"}</button><span class="muted">${demo ? "Mode demostració" : "Partida en línia"} · Jugues amb ${me === 1 ? "blau" : "roig"}</span></div>
-      ${visibleNotice ? `<div class="notice${finished ? " result-notice" : ""}" aria-live="polite">${escapeHtml(visibleNotice)}</div>` : ""}
-      <div class="hero"><div class="eyebrow">${finished ? "Partida finalitzada" : "Conquesta el tauler"}</div><div class="timer">${finished ? "Final" : `${left}s`}</div></div>
-      <div class="scorebar${Date.now() < scorePulseUntil ? " score-pulse" : ""}"><div class="score blue"><span>Jugador blau</span><strong>${state.scores[1]}</strong><small>${escapeHtml(state.players[1] || "Blau")}</small></div>
-        <div class="score red"><span>Jugador roig</span><strong>${state.scores[2]}</strong><small>${escapeHtml(state.players[2] || "Roig")}</small></div></div>
-      ${finished ? "" : `<div class="board-wrap"><div class="board">${state.board.map(cell => `<button class="cell ${cell.owner === 1 ? "p1" : cell.owner === 2 ? "p2" : ""}" data-cell="${cell.id}" ${winner !== null || cell.owner ? "disabled" : ""}>${cell.value}<small>${cell.owner ? (cell.owner === 1 ? "BLAU" : "ROIG") : ""}</small></button>`).join("")}</div></div>`}
-      <div class="panel" style="text-align:center;margin-top:18px">${finished ? `<h2>${winner === 0 ? "Empat!" : winner === me ? "Has guanyat!" : "Ha guanyat el rival!"}</h2><p>Resultat final: ${state.scores[1]} - ${state.scores[2]}</p><p class="muted">${escapeHtml(finishText)}</p><button id="again">Tornar a l'inici</button>` : `<p class="muted">Captura caselles buides que toquen el teu territori. Bonus +2 amb dos veïns propis.</p>`}</div>`;
+    view.innerHTML = renderGameView({
+      state,
+      player: me,
+      demo,
+      notice,
+      winner,
+      secondsLeft: left,
+      scorePulseUntil
+    });
     document.querySelector("#back").onclick = finished ? resetHome : () => confirmAction(leaveConfirmation, () => finishMatch("player_left"));
     document.querySelector("#again")?.addEventListener("click", resetHome);
     document.querySelectorAll("[data-cell]").forEach(button => button.onclick = () => makeMove(me, Number(button.dataset.cell), demo));
@@ -448,6 +346,7 @@ function renderGame(player, demo) {
     else if (document.querySelector(".timer")) document.querySelector(".timer").textContent = `${Math.max(0, Math.ceil((state.ends_at - Date.now()) / 1000))}s`;
   }, 250);
 }
+/** Finaliza una partida una sola vez y sincroniza el resultado con Supabase. */
 async function finishMatch(reason, { keepalive = false, renderResult = true } = {}) {
   if (!currentMatch || state?.status !== "playing") return;
   const leftPlayer = reason === "player_left" ? currentPlayer : reason === "opponent_left" ? 3 - currentPlayer : null;
@@ -490,6 +389,7 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
     }
   }
 }
+/** Aplica un movimiento local, simula rival en demo o sincroniza el estado remoto. */
 async function makeMove(player, index, demo) {
   const result = captureCell(state.board, player, index);
   if (!result.ok || isGameOver(state.ends_at)) return;
@@ -497,7 +397,7 @@ async function makeMove(player, index, demo) {
   state = { ...state, board: result.board, scores: { ...state.scores, [player]: state.scores[player] + result.points }, version: state.version + 1 };
   currentMatch = state;
   if (demo) {
-    // The demo rival makes a simple random legal move to make the local game playable.
+    // El rival de demostración elige una jugada legal para que la partida local avance.
     const options = state.board.filter(c => c.owner === 0 && c.id >= 0);
     const rivalMove = options.find(c => {
       const row = Math.floor(c.id / 8), col = c.id % 8;
@@ -538,6 +438,7 @@ window.addEventListener("pagehide", () => {
       .catch(error => console.error("No s'ha pogut finalitzar la partida en sortir:", error));
   }
 });
+/** Protege las partidas activas al navegar y solicita confirmación para salir. */
 function route() {
   const nextHash = location.hash || "#/";
   if (currentMatch && state?.status === "finished" && nextHash !== stableHash) {
