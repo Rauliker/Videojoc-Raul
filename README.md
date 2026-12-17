@@ -172,3 +172,5 @@ Git de Vercel para que no haya una ruta que evite la comprobación de CI.
 
 Para obtener capturas de la ejecución y del informe de cobertura, ejecuta
 `npm test` y `npm run coverage` localmente.
+
+![alt text]({DC96AC4A-E1B6-48B1-B85E-5823C73D381D}.png)
