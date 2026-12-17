@@ -109,6 +109,17 @@ export function isBoardFull(board) {
   return board.every(cell => cell.owner === 1 || cell.owner === 2);
 }
 
+/** Devuelve los turnos que le quedan a cada jugador cuando hay un límite configurado. */
+export function getPlayerTurnsRemaining(state, player) {
+  const options = validateGameOptions(state.options || DEFAULT_GAME_OPTIONS);
+  if (options.mode !== "turns" || options.turnEndCondition !== "max_turns" || ![1, 2].includes(player)) {
+    return null;
+  }
+  const turnsPlayed = state.turns_played || 0;
+  const turnsTaken = Math.floor((turnsPlayed + (player === 1 ? 1 : 0)) / 2);
+  return Math.max(0, options.maxTurns - turnsTaken);
+}
+
 /** Devuelve el motivo de finalización o null mientras la partida siga activa. */
 export function getFinishReason(state, now = Date.now()) {
   const options = validateGameOptions(state.options || DEFAULT_GAME_OPTIONS);
@@ -120,7 +131,8 @@ export function getFinishReason(state, now = Date.now()) {
     && moves[2] >= options.maxMovesPerPlayer) return "moves_limit";
   if (options.mode === "turns"
     && options.turnEndCondition === "max_turns"
-    && state.turns_played >= options.maxTurns) return "turn_limit";
+    && getPlayerTurnsRemaining(state, 1) === 0
+    && getPlayerTurnsRemaining(state, 2) === 0) return "turn_limit";
   return null;
 }
 

@@ -42,7 +42,7 @@ export function createMatchDialog(view) {
                 <option value="max_turns">Al alcanzar un máximo de turnos</option>
               </select>
               <div data-max-turns hidden>
-                <label for="max-turn-count">Turnos individuales máximos (${limits.minTurns}–${limits.maxTurns})</label>
+                <label for="max-turn-count">Turnos máximos por jugador (${limits.minTurns}–${limits.maxTurns})</label>
                 <input id="max-turn-count" name="maxTurns" type="number" min="${limits.minTurns}" max="${limits.maxTurns}" step="1" value="${defaults.maxTurns}" required>
               </div>
               <label for="turn-seconds">Segundos por turno (${limits.minTurnSeconds}–${limits.maxTurnSeconds})</label>

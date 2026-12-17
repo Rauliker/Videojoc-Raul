@@ -419,7 +419,7 @@ function renderGame(player, demo) {
       } else if (incoming?.state && incoming.state.version > state.version) {
         state = incoming.state;
         currentMatch = { ...currentMatch, ...incoming.state };
-        notice = "El rival ha actualitzat la partida.";
+        notice = "";
         const reason = getFinishReason(state);
         if (reason) finishMatch(reason);
         else renderGame(currentPlayer, currentDemo);
