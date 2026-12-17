@@ -159,14 +159,20 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
+  current_state jsonb;
   current_board jsonb;
+  current_version integer;
+  incoming_version integer;
 begin
   if p_state is null
      or jsonb_typeof(p_state) <> 'object'
      or p_state ? 'board'
+     or jsonb_typeof(p_state->'version') <> 'number'
+     or p_state->>'version' !~ '^[0-9]+$'
   then
     raise exception 'Invalid match state';
   end if;
+  incoming_version := (p_state->>'version')::integer;
   if (p_cell_id is null and p_cell is not null)
      or (p_cell_id is not null and (
        p_cell_id < 0
@@ -179,8 +185,8 @@ begin
     raise exception 'Invalid match cell';
   end if;
 
-  select state->'board'
-  into current_board
+  select state
+  into current_state
   from public.matches
   where id = p_match_id
     and status = 'playing'
@@ -189,12 +195,27 @@ begin
   if not found then
     return false;
   end if;
+  current_board := current_state->'board';
   if current_board is null or jsonb_typeof(current_board) <> 'array' then
     raise exception 'Invalid board';
   end if;
+
+  if jsonb_typeof(current_state->'version') <> 'number'
+     or current_state->>'version' !~ '^[0-9]+$'
+  then
+    raise exception 'Invalid board version';
+  end if;
+  current_version := (current_state->>'version')::integer;
+  if incoming_version <> current_version + 1 then
+    return false;
+  end if;
+
   if p_cell_id is not null then
     if p_cell_id >= jsonb_array_length(current_board) then
       raise exception 'Invalid board index';
+    end if;
+    if coalesce(current_board->p_cell_id->>'owner', '0') <> '0' then
+      return false;
     end if;
     current_board := jsonb_set(
       current_board,
