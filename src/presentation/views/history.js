@@ -1,11 +1,12 @@
 import { escapeHtml } from "../escape-html.js";
+import { getLocale, t } from "../i18n.js";
 
 /** Construye el encabezado y el espacio de resultados del historial. */
 export function renderHistoryView(notice) {
   return `
-    <div class="row history-heading"><div><div class="eyebrow">Tus resultados</div><h1>Historial</h1></div><button class="secondary" id="history-refresh">Actualizar</button></div>
+    <div class="row history-heading"><div><div class="eyebrow">${t("Your results")}</div><h1>${t("History")}</h1></div><button class="secondary" id="history-refresh">${t("Update")}</button></div>
     ${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ""}
-    <div id="history-list" class="history-list"><div class="empty">Cargando historial...</div></div>`;
+    <div id="history-list" class="history-list"><div class="empty">${t("Loading history...")}</div></div>`;
 }
 
 /** Presenta partidas con su resultado, marcador y motivo de finalización. */
@@ -17,26 +18,27 @@ export function renderHistoryMatches(matches, currentPlayerId, getWinner) {
     const opponent = 3 - ownPlayer;
     const winner = matchState.winner ?? getWinner(matchState.scores);
     const result = winner === 0 ? "draw" : winner === ownPlayer ? "win" : "loss";
-    const resultText = result === "draw" ? "Empate" : result === "win" ? "Victoria" : "Derrota";
-    const leftName = matchState.players?.[match.left_player || matchState.left_player] || "Un jugador";
+    const resultText = result === "draw" ? t("Draw") : result === "win" ? t("Victory") : t("Defeat");
+    const leftName = matchState.players?.[match.left_player || matchState.left_player] || t("A player");
     const finishText = match.finish_reason === "time" || matchState.finish_reason === "time"
-      ? "Finalizada por tiempo"
+      ? t("Finished by time")
       : match.finish_reason === "board_full" || matchState.finish_reason === "board_full"
-        ? "Tablero completo"
+        ? t("Board full")
         : match.finish_reason === "turn_limit" || matchState.finish_reason === "turn_limit"
-          ? "Máximo de turnos"
+          ? t("Turn limit reached")
           : match.finish_reason === "moves_limit" || matchState.finish_reason === "moves_limit"
-            ? "Máximo de jugadas"
+            ? t("Move limit reached")
             : (match.left_player || matchState.left_player)
-              ? `${leftName} se retiró`
-              : "Partida finalizada";
+              ? t("Player left", { name: leftName })
+              : t("Game finished");
     const finishedAt = match.finished_at || matchState.finished_at || match.created_at;
+    const dateLocale = getLocale() === "va" ? "ca-ES" : getLocale();
     return `<article class="history-card ${result}">
-        <div class="history-card-heading"><strong>${resultText}</strong><time>${new Date(finishedAt).toLocaleString()}</time></div>
-        <div class="history-score"><span>${escapeHtml(matchState.players?.[ownPlayer] || "Tú")} <b>${matchState.scores?.[ownPlayer] ?? 0}</b></span>
+        <div class="history-card-heading"><strong>${resultText}</strong><time>${new Date(finishedAt).toLocaleString(dateLocale)}</time></div>
+        <div class="history-score"><span>${escapeHtml(matchState.players?.[ownPlayer] || t("You"))} <b>${matchState.scores?.[ownPlayer] ?? 0}</b></span>
           <span class="history-separator">—</span>
-          <span>${escapeHtml(matchState.players?.[opponent] || "Rival")} <b>${matchState.scores?.[opponent] ?? 0}</b></span></div>
+          <span>${escapeHtml(matchState.players?.[opponent] || t("Rival"))} <b>${matchState.scores?.[opponent] ?? 0}</b></span></div>
         <p>${escapeHtml(finishText)}</p>
       </article>`;
-  }).join("") : '<div class="empty">Todavía no tienes partidas finalizadas.</div>';
+  }).join("") : `<div class="empty">${t("No finished matches yet.")}</div>`;
 }

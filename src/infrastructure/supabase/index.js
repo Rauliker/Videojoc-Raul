@@ -6,6 +6,8 @@ export { isConfigured } from "./config.js";
 export {
   signUp,
   signIn,
+  refreshSession,
+  getCurrentUser,
   listWaitingMatches,
   listFinishedMatches,
   createMatch,

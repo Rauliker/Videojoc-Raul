@@ -1,5 +1,6 @@
 import { DEFAULT_GAME_OPTIONS, GAME_LIMITS } from "../domain/game.js";
 import { escapeHtml } from "./escape-html.js";
+import { t } from "./i18n.js";
 
 /** Recoge el nombre, la privacidad y las reglas iniciales antes de crear la sala. */
 export function createMatchDialog(view) {
@@ -10,49 +11,49 @@ export function createMatchDialog(view) {
     overlay.className = "confirm-backdrop";
     overlay.innerHTML = `
       <form class="confirm-dialog create-match-form" role="dialog" aria-modal="true" aria-labelledby="create-match-title">
-        <div class="eyebrow">Nueva partida</div>
-        <h2 id="create-match-title">Configura la partida</h2>
-        <label for="match-name">Nombre de la partida</label>
+        <div class="eyebrow">${t("New match")}</div>
+        <h2 id="create-match-title">${t("Configure the match")}</h2>
+        <label for="match-name">${t("Match name")}</label>
         <input id="match-name" name="name" maxlength="50" required value="${escapeHtml(creatorName)}">
-        <label for="match-visibility">Acceso</label>
+        <label for="match-visibility">${t("Access")}</label>
         <select id="match-visibility" name="visibility">
-          <option value="public">Pública · aparece en la lista</option>
-          <option value="private">Privada · se entra con un código</option>
+          <option value="public">${t("Public · listed for everyone")}</option>
+          <option value="private">${t("Private · join with a code")}</option>
         </select>
         <details>
-          <summary>Opciones avanzadas</summary>
+          <summary>${t("Advanced options")}</summary>
           <div class="advanced-options">
-            <label for="grid-size">Lado de la cuadrícula (${limits.minGridSize}–${limits.maxGridSize})</label>
+            <label for="grid-size">${t("Grid side")} (${limits.minGridSize}–${limits.maxGridSize})</label>
             <input id="grid-size" name="gridSize" type="number" min="${limits.minGridSize}" max="${limits.maxGridSize}" step="1" value="${defaults.gridSize}" required>
-            <label for="max-duration">Tiempo máximo de partida, en segundos (${limits.minDurationSeconds}–${limits.maxDurationSeconds})</label>
+            <label for="max-duration">${t("Maximum match time, seconds")} (${limits.minDurationSeconds}–${limits.maxDurationSeconds})</label>
             <input id="max-duration" name="maxDurationSeconds" type="number" min="${limits.minDurationSeconds}" max="${limits.maxDurationSeconds}" step="1" value="${defaults.maxDurationSeconds}" required>
-            <label for="game-mode">Modo</label>
+            <label for="game-mode">${t("Mode")}</label>
             <select id="game-mode" name="mode">
-              <option value="timed">Simultáneo</option>
-              <option value="turns">Por turnos</option>
+              <option value="timed">${t("Simultaneous")}</option>
+              <option value="turns">${t("Turns")}</option>
             </select>
             <div data-timed-options>
-              <label for="max-moves">Jugadas máximas por jugador (${limits.minMovesPerPlayer}–${limits.maxMovesPerPlayer})</label>
+              <label for="max-moves">${t("Maximum moves per player")} (${limits.minMovesPerPlayer}–${limits.maxMovesPerPlayer})</label>
               <input id="max-moves" name="maxMovesPerPlayer" type="number" min="${limits.minMovesPerPlayer}" max="${limits.maxMovesPerPlayer}" step="1" value="${defaults.maxMovesPerPlayer}" required>
             </div>
             <div data-turn-options hidden>
-              <label for="turn-end">Final del modo por turnos</label>
+              <label for="turn-end">${t("Turn-mode ending")}</label>
               <select id="turn-end" name="turnEndCondition">
-                <option value="board_full">Al completar el tablero</option>
-                <option value="max_turns">Al alcanzar un máximo de turnos</option>
+                <option value="board_full">${t("When the board is full")}</option>
+                <option value="max_turns">${t("When both players reach the turn limit")}</option>
               </select>
               <div data-max-turns hidden>
-                <label for="max-turn-count">Turnos máximos por jugador (${limits.minTurns}–${limits.maxTurns})</label>
+                <label for="max-turn-count">${t("Maximum turns per player")} (${limits.minTurns}–${limits.maxTurns})</label>
                 <input id="max-turn-count" name="maxTurns" type="number" min="${limits.minTurns}" max="${limits.maxTurns}" step="1" value="${defaults.maxTurns}" required>
               </div>
-              <label for="turn-seconds">Segundos por turno (${limits.minTurnSeconds}–${limits.maxTurnSeconds})</label>
+              <label for="turn-seconds">${t("Seconds per turn")} (${limits.minTurnSeconds}–${limits.maxTurnSeconds})</label>
               <input id="turn-seconds" name="secondsPerTurn" type="number" min="${limits.minTurnSeconds}" max="${limits.maxTurnSeconds}" step="1" value="${defaults.secondsPerTurn}" required>
             </div>
           </div>
         </details>
         <div class="confirm-actions">
-          <button type="button" class="secondary" data-cancel>Cancelar</button>
-          <button type="submit" data-confirm>Crear partida</button>
+          <button type="button" class="secondary" data-cancel>${t("Cancel")}</button>
+          <button type="submit" data-confirm>${t("Create")}</button>
         </div>
       </form>`;
     const form = overlay.querySelector("form");

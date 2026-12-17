@@ -11,6 +11,7 @@ import { renderHistoryMatches, renderHistoryView } from "./presentation/views/hi
 import { renderHomeView } from "./presentation/views/home.js";
 import { renderLobbyView } from "./presentation/views/lobby.js";
 import { createMatchDialog } from "./presentation/create-match-dialog.js";
+import { applyStaticTranslations, getLocale, setLocale, t } from "./presentation/i18n.js";
 
 /** Punto de composición de la aplicación: coordina vistas, reglas y adaptadores. */
 const view = document.querySelector("#view");
@@ -31,11 +32,12 @@ let currentRoomCode = null;
 let currentRoomAccessCode = null;
 let channelMatchId = null;
 let scorePulseUntil = 0;
+let sessionValidation = null;
 let stableHash = location.hash || "#/";
 const presenceKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const confirmAction = createConfirmAction(view);
 const openCreateMatchDialog = createMatchDialog(view);
-const name = () => session?.user?.email?.split("@")[0] || "Convidat";
+const name = () => session?.user?.email?.split("@")[0] || t("Guest");
 const token = () => session?.access_token;
 /** Conserva una identidad estable cuando la persona juega como invitada. */
 function playerId() {
@@ -53,6 +55,67 @@ function setSession(data) {
   session = data;
   localStorage.setItem("nc_session", JSON.stringify(data));
   userLabel.textContent = name();
+  void validateSession();
+}
+function syncLanguageChrome() {
+  applyStaticTranslations();
+  document.querySelector("#language-select").value = getLocale();
+  userLabel.textContent = session ? name() : t("Guest mode");
+}
+/** Cierra una sesión revocada y actualiza la pantalla y las suscripciones. */
+function closeSession(message) {
+  localStorage.removeItem("nc_session");
+  session = null;
+  userLabel.textContent = t("Guest mode");
+  if (lobbyChannel) lobbyChannel.close();
+  lobbyChannel = null;
+  lobbyChannelToken = null;
+  show(message);
+}
+/** Confirma periódicamente con Supabase Auth que la sesión local siga vigente. */
+async function validateSession() {
+  if (!session?.access_token || !db.isConfigured() || sessionValidation) return sessionValidation;
+  let checkedSession = session;
+  sessionValidation = (async () => {
+    try {
+      if (checkedSession.expires_at && Date.now() >= checkedSession.expires_at * 1000
+        && !checkedSession.refresh_token) {
+        if (session === checkedSession) closeSession(t("Session expired. Please sign in again."));
+        return;
+      }
+      if (checkedSession.refresh_token && checkedSession.expires_at
+        && Date.now() >= checkedSession.expires_at * 1000 - 60_000) {
+        const refreshed = await db.refreshSession(checkedSession.refresh_token);
+        if (session !== checkedSession) return;
+        if (!refreshed?.access_token) {
+          closeSession(t("Session expired. Please sign in again."));
+          return;
+        }
+        setSession(refreshed);
+        checkedSession = refreshed;
+      }
+      let user = await db.getCurrentUser(checkedSession.access_token);
+      if (!user && checkedSession.refresh_token) {
+        const refreshed = await db.refreshSession(checkedSession.refresh_token);
+        if (session !== checkedSession) return;
+        if (refreshed?.access_token) {
+          setSession(refreshed);
+          checkedSession = refreshed;
+          user = await db.getCurrentUser(checkedSession.access_token);
+        }
+      }
+      if ((!user || (checkedSession.user?.id && user.id !== checkedSession.user.id)) && session === checkedSession) {
+        closeSession(t("Session closed because it is no longer valid."));
+      }
+    } catch (error) {
+      console.error("Could not validate the Supabase session:", error);
+    }
+  })();
+  try {
+    await sessionValidation;
+  } finally {
+    sessionValidation = null;
+  }
 }
 /** Selecciona la vista activa según el estado de navegación y de la partida. */
 function render() {
@@ -80,23 +143,19 @@ function resetHome() {
   location.hash = "/";
   renderHome();
 }
-const leaveConfirmation = {
-  title: "¿Salir de la partida?",
-  message: "La partida terminará para ambos jugadores y se guardará el resultado actual.",
-  confirmText: "Salir y finalizar",
-  danger: true
-};
+const leaveConfirmation = () => ({
+title: t("Leave the match?"),
+message: t("The match will end for both players and the current result will be saved."),
+confirmText: t("Leave and finish"),
+danger: true
+});
 function renderHome() {
+  syncLanguageChrome();
   view.innerHTML = renderHomeView({ notice, session, name: name() });
   document.querySelector("#create").onclick = requestCreateMatch;
   document.querySelector("#join-private").onclick = joinPrivateMatch;
   document.querySelector("#refresh").onclick = loadMatches;
-  document.querySelector("#logout")?.addEventListener("click", () => {
-    localStorage.removeItem("nc_session");
-    session = null;
-    userLabel.textContent = name();
-    show("Sessió tancada.");
-  });
+  document.querySelector("#logout")?.addEventListener("click", () => closeSession(t("Session closed.")));
   document.querySelector("#login")?.addEventListener("click", () => auth("login"));
   document.querySelector("#register")?.addEventListener("click", () => auth("register"));
   if (db.isConfigured()) {
@@ -119,10 +178,10 @@ async function auth(kind) {
     const result = kind === "login" ? await db.signIn(email, password) : await db.signUp(email, password);
     if (result.access_token) setSession(result);
     show(kind === "login"
-      ? "Sessió iniciada."
+      ? t("Signed in.")
       : result.access_token
-        ? "Registre correcte i sessió iniciada."
-        : "Registre correcte. Revisa el correu per confirmar el compte i després inicia sessió.");
+        ? t("Registration successful and signed in.")
+        : t("Registration successful. Check your email to confirm your account, then sign in."));
   } catch (e) { show(e.message); }
 }
 /** Actualiza el listado de salas sin permitir que respuestas antiguas lo reemplacen. */
@@ -131,17 +190,18 @@ async function loadMatches() {
   const list = document.querySelector("#matches");
   if (!list) return;
   if (!db.isConfigured()) {
-    list.innerHTML = '<div class="empty">Configura Supabase per veure partides en línia. Pots crear una partida de demostració.</div>';
+    list.innerHTML = `<div class="empty">${t("Configure Supabase to see online matches. You can create a demo match.")}</div>`;
     return;
   }
   try {
     const matches = await db.listWaitingMatches();
     if (requestId !== matchesRequestId) return;
-    list.innerHTML = matches.length ? matches.map(m => `<div class="match"><span><b>${escapeHtml(m.match_name || "Partida")}</b><br>${escapeHtml(m.host_name || "Jugador")} · ${new Date(m.created_at).toLocaleTimeString()}</span><button data-join="${escapeHtml(m.id)}">Unir-me</button></div>`).join("") : '<div class="empty">No hi ha partides públiques pendents.</div>';
+    const dateLocale = getLocale() === "va" ? "ca-ES" : getLocale();
+    list.innerHTML = matches.length ? matches.map(m => `<div class="match"><span><b>${escapeHtml(m.match_name || t("Match"))}</b><br>${escapeHtml(m.host_name || t("A player"))} · ${new Date(m.created_at).toLocaleTimeString(dateLocale)}</span><button data-join="${escapeHtml(m.id)}">${t("Join")}</button></div>`).join("") : `<div class="empty">${t("No public matches are waiting.")}</div>`;
     list.querySelectorAll("[data-join]").forEach(b => b.onclick = () => confirmAction({
-      title: "¿Unirte a esta partida?",
-      message: "Al unirte empezará la partida y solo habrá sitio para dos jugadores.",
-      confirmText: "Unirme"
+      title: t("Join this match?"),
+      message: t("Joining starts the match and there is room for only two players."),
+      confirmText: t("Join me")
     }, () => joinMatch(b.dataset.join)));
   } catch (e) {
     if (requestId === matchesRequestId) list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
@@ -149,6 +209,7 @@ async function loadMatches() {
 }
 /** Presenta el historial y conecta su acción de actualización. */
 function renderHistory() {
+  syncLanguageChrome();
   view.innerHTML = renderHistoryView(notice);
   document.querySelector("#history-refresh").onclick = loadHistory;
   loadHistory();
@@ -158,7 +219,7 @@ async function loadHistory() {
   const list = document.querySelector("#history-list");
   if (!list) return;
   if (!db.isConfigured()) {
-    list.innerHTML = '<div class="empty">Configura Supabase para consultar el historial en línea.</div>';
+    list.innerHTML = `<div class="empty">${t("Configure Supabase to see online matches. You can create a demo match.")}</div>`;
     return;
   }
   try {
@@ -177,16 +238,16 @@ async function requestCreateMatch() {
 async function createNewMatch({ name: matchName, visibility, options }) {
   try {
     const settings = validateGameOptions(options);
-    if (!matchName.trim()) throw new Error("Escribe un nombre para la partida.");
+    if (!matchName.trim()) throw new Error(t("Write a match name."));
     if (!db.isConfigured() && visibility === "private") {
-      throw new Error("Las partidas privadas requieren configurar Supabase.");
+      throw new Error(t("Private matches require Supabase configuration."));
     }
     const now = Date.now();
     const initial = {
       board: createBoard(settings.gridSize),
       scores: { 1: 0, 2: 0 },
       moves: { 1: 0, 2: 0 },
-      players: { 1: name(), 2: "Esperando rival" },
+      players: { 1: name(), 2: t("Waiting for a rival...") },
       options: settings,
       match_name: matchName,
       current_player: 1,
@@ -202,7 +263,7 @@ async function createNewMatch({ name: matchName, visibility, options }) {
         id: "demo", ...initial, status: "playing", started_at: now,
         ends_at: now + settings.maxDurationSeconds * 1000,
         turn_started_at: settings.mode === "turns" ? now : null,
-        players: { ...initial.players, 2: "Rival (demo)" }
+        players: { ...initial.players, 2: t("Demo rival") }
       };
       state = currentMatch;
       currentPlayer = 1;
@@ -229,18 +290,19 @@ async function createNewMatch({ name: matchName, visibility, options }) {
     state = currentMatch;
     currentPlayer = 1;
     currentDemo = false;
-    notice = "Partida creada. Esperando que se una un rival...";
+    notice = t("Match created. Waiting for a rival...");
     renderLobby();
   } catch (e) { show(e.message); }
 }
 /** Muestra la sala pendiente y comienza la comprobación de oponentes. */
 function renderLobby() {
+  syncLanguageChrome();
   clearInterval(timerId);
   view.innerHTML = renderLobbyView({ notice, match: currentMatch, roomCode: currentRoomCode });
   document.querySelector("#back").onclick = () => confirmAction({
-    title: "¿Cancelar la sala?",
-    message: "La sala se cerrará y ya no aparecerá entre las partidas disponibles.",
-    confirmText: "Cancelar partida",
+    title: t("Cancel the match?"),
+    message: t("The room will close and disappear from the available matches."),
+    confirmText: t("Cancel match"),
     danger: true
   }, cancelWaitingMatch);
   clearInterval(lobbyTimerId);
@@ -288,7 +350,7 @@ async function checkForOpponent() {
       lobbyTimerId = null;
       currentMatch = null;
       state = null;
-      show("La partida ja no existeix.");
+      show(t("This match no longer exists."));
       return;
     }
     if (["playing", "finished"].includes(row.state?.status)) {
@@ -310,16 +372,16 @@ async function joinPrivateMatch() {
   const field = document.querySelector("#private-code");
   const code = field.value.trim().toUpperCase();
   if (!db.isConfigured()) {
-    show("Las partidas privadas requieren configurar Supabase.");
+    show(t("Private matches require Supabase configuration."));
     return;
   }
   if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{12}$/.test(code)) {
-    show("Introduce el código privado de 12 caracteres.");
+    show(t("Enter the 12-character private code."));
     return;
   }
   try {
     const row = await db.findPrivateMatch(code, token());
-    if (!row) throw new Error("No hay ninguna partida privada disponible con ese código.");
+    if (!row) throw new Error(t("A match is no longer available with that code."));
     await joinMatch(row.id, row, code);
   } catch (e) { show(e.message); }
 }
@@ -327,11 +389,11 @@ async function joinPrivateMatch() {
 async function joinMatch(id, preloadedRow = null, roomCode = null) {
   try {
     const row = preloadedRow || await db.fetchMatch(id, token());
-    if (!row) throw new Error("Aquesta partida ja no existeix.");
-    if (row.status !== "waiting" || row.state?.status !== "waiting") throw new Error("Aquesta partida ja té un rival.");
+    if (!row) throw new Error(t("This match no longer exists."));
+    if (row.status !== "waiting" || row.state?.status !== "waiting") throw new Error(t("This match already has a rival."));
     const match = { id: row.id, ...row.state };
     match.options = validateGameOptions(match.options || DEFAULT_GAME_OPTIONS);
-    match.match_name = row.match_name || match.match_name || "Partida";
+    match.match_name = row.match_name || match.match_name || t("Match");
     match.visibility = row.visibility || "public";
     match.players[2] = name();
     match.status = "playing";
@@ -344,7 +406,7 @@ async function joinMatch(id, preloadedRow = null, roomCode = null) {
     const claimed = match.visibility === "private"
       ? await db.claimPrivateMatch(id, match, token(), playerId(), roomCode)
       : await db.claimMatch(id, match, token(), playerId());
-    if (!claimed) throw new Error("Aquesta partida ja tiene un rival o ha finalizado.");
+    if (!claimed) throw new Error(t("The match already has a rival or has finished."));
     currentMatch = match;
     state = match;
     currentPlayer = 2;
@@ -357,6 +419,7 @@ async function joinMatch(id, preloadedRow = null, roomCode = null) {
 }
 /** Dibuja el estado del juego y mantiene las suscripciones/timers activos. */
 function renderGame(player, demo) {
+  syncLanguageChrome();
   state = {
     ...currentMatch,
     options: validateGameOptions(currentMatch.options || DEFAULT_GAME_OPTIONS),
@@ -374,7 +437,6 @@ function renderGame(player, demo) {
     const turnLeft = state.options.mode === "turns"
       ? Math.max(0, Math.ceil((state.turn_started_at + state.options.secondsPerTurn * 1000 - now) / 1000))
       : gameLeft;
-    const left = Math.min(gameLeft, turnLeft);
     const finished = state.status === "finished";
     const winner = finished ? state.winner : gameLeft === 0 ? getWinner(state.scores) : null;
     view.innerHTML = renderGameView({
@@ -383,10 +445,11 @@ function renderGame(player, demo) {
       demo,
       notice,
       winner,
-      secondsLeft: left,
+      secondsLeft: turnLeft,
+      gameSecondsLeft: gameLeft,
       scorePulseUntil
     });
-    document.querySelector("#back").onclick = finished ? resetHome : () => confirmAction(leaveConfirmation, () => finishMatch("player_left"));
+    document.querySelector("#back").onclick = finished ? resetHome : () => confirmAction(leaveConfirmation(), () => finishMatch("player_left"));
     document.querySelector("#again")?.addEventListener("click", resetHome);
     document.querySelectorAll("[data-cell]").forEach(button => button.onclick = () => makeMove(me, Number(button.dataset.cell), demo));
   };
@@ -407,14 +470,14 @@ function renderGame(player, demo) {
         currentMatch = { ...currentMatch, ...incoming.state };
         scorePulseUntil = Date.now() + 600;
         notice = incoming.state.finish_reason === "time"
-          ? "Se acabó el tiempo. Resultado final:"
+          ? t("Time is up. Final result:")
           : incoming.state.finish_reason === "board_full"
-            ? "Se han rellenado todas las casillas. Resultado final:"
+            ? t("The board is full. Final result:")
             : incoming.state.finish_reason === "turn_limit"
-              ? "Se alcanzó el máximo de turnos. Resultado final:"
+              ? t("Maximum turns reached. Final result:")
               : incoming.state.finish_reason === "moves_limit"
-                ? "Ambos jugadores alcanzaron su máximo de jugadas. Resultado final:"
-                : "El rival ha salido. Partida finalizada.";
+                ? t("Both players reached their move limit. Final result:")
+                : t("The rival has left. Match finished.");
         renderGame(currentPlayer, currentDemo);
       } else if (incoming?.state && incoming.state.version > state.version) {
         state = incoming.state;
@@ -445,12 +508,11 @@ function renderGame(player, demo) {
       passTimedTurn();
       return;
     }
-    if (document.querySelector(".timer")) {
-      const end = state.options.mode === "turns"
-        ? Math.min(state.ends_at, state.turn_started_at + state.options.secondsPerTurn * 1000)
-        : state.ends_at;
-      document.querySelector(".timer").textContent = `${Math.max(0, Math.ceil((end - Date.now()) / 1000))}s`;
-    }
+    const currentTime = Date.now();
+    const gameTimer = document.querySelector(".timer-game");
+    const turnTimer = document.querySelector(".timer-turn");
+    if (gameTimer) gameTimer.textContent = `${Math.max(0, Math.ceil((state.ends_at - currentTime) / 1000))}s`;
+    if (turnTimer) turnTimer.textContent = `${Math.max(0, Math.ceil((state.turn_started_at + state.options.secondsPerTurn * 1000 - currentTime) / 1000))}s`;
   }, 250);
 }
 /** Pasa el turno al oponente cuando se agota el reloj individual. */
@@ -495,14 +557,14 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
   clearInterval(timerId);
   if (renderResult) {
     notice = reason === "time"
-      ? "Se acabó el tiempo. Resultado final:"
+      ? t("Time is up. Final result:")
       : reason === "board_full"
-        ? "Se han rellenado todas las casillas. Resultado final:"
+        ? t("The board is full. Final result:")
         : reason === "turn_limit"
-          ? "Se alcanzó el máximo de turnos. Resultado final:"
+          ? t("Maximum turns reached. Final result:")
           : reason === "moves_limit"
-            ? "Ambos jugadores alcanzaron su máximo de jugadas. Resultado final:"
-            : "Partida finalizada porque un jugador ha salido.";
+            ? t("Both players reached their move limit. Final result:")
+            : t("The match finished because a player left.");
     renderGame(currentPlayer, currentDemo);
   }
   if (!currentDemo && currentMatch.id !== "demo") {
@@ -514,12 +576,12 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
           state = currentMatch = { id: row.id, ...row.state };
           if (renderResult) renderGame(currentPlayer, currentDemo);
         } else {
-          notice = "No s'ha pogut desar el final de la partida. Actualitza per tornar-ho a provar.";
+          notice = t("Could not save final match. Refresh and try again.");
           if (renderResult) renderGame(currentPlayer, currentDemo);
         }
       }
     } catch (e) {
-      notice = `No s'ha pogut desar el final de la partida: ${e.message}`;
+      notice = t("Could not save final match: {error}", { error: e.message });
       if (renderResult) renderGame(currentPlayer, currentDemo);
     }
   }
@@ -583,6 +645,17 @@ window.addEventListener("pagehide", () => {
       .catch(error => console.error("No s'ha pogut finalitzar la partida en sortir:", error));
   }
 });
+document.querySelector("#language-select").value = getLocale();
+document.querySelector("#language-select").addEventListener("change", event => {
+  setLocale(event.target.value);
+  render();
+});
+syncLanguageChrome();
+void validateSession();
+setInterval(() => { void validateSession(); }, 60_000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void validateSession();
+});
 /** Protege las partidas activas al navegar y solicita confirmación para salir. */
 function route() {
   const nextHash = location.hash || "#/";
@@ -597,10 +670,10 @@ function route() {
     location.hash = stableHash;
     const destination = nextHash.startsWith("#/history") ? "#/history" : nextHash;
     confirmAction({
-      ...leaveConfirmation,
+      ...leaveConfirmation(),
       message: state.status === "waiting"
-        ? "Si sales ahora, la sala que has creado se cerrará."
-        : leaveConfirmation.message
+        ? t("The room you created will close if you leave now.")
+        : leaveConfirmation().message
     }, async () => {
       if (state.status === "waiting") await cancelWaitingMatch();
       else {
@@ -620,5 +693,5 @@ function route() {
     else renderHome();
   }
 }
-userLabel.textContent = name();
+userLabel.textContent = session ? name() : t("Guest mode");
 route();

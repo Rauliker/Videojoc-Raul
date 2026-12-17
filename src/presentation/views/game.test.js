@@ -24,10 +24,12 @@ describe("game view", () => {
     };
 
     const html = renderGameView({
-      state, player: 1, demo: false, notice: "", winner: null, secondsLeft: 15, scorePulseUntil: 0
+      state, player: 1, demo: false, notice: "", winner: null, secondsLeft: 13, gameSecondsLeft: 80, scorePulseUntil: 0
     });
 
-    expect(html).toContain("2 turnos restantes");
-    expect(html).toContain("3 turnos restantes");
+    expect(html).toContain("2 torns restants");
+    expect(html).toContain("3 torns restants");
+    expect(html).toContain('class="timer timer-game">80s');
+    expect(html).toContain('class="timer timer-turn">13s');
   });
 });

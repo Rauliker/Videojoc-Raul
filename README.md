@@ -3,6 +3,8 @@
 Juego web competitivo en tiempo real para dos personas. Antes de crear una
 partida se puede elegir su nombre, privacidad y reglas. Se puede jugar en modo
 demostración sin configurar un servidor o en línea usando Supabase.
+La interfaz está disponible en valenciano, español e inglés mediante el selector
+de idioma del encabezado.
 
 ## Tecnologías
 
@@ -40,7 +42,11 @@ punto de entrada conecta esas capas y coordina las acciones del juego.
   y alterna al rival; si vence el reloj individual (5–120 segundos, predeterminado
   15), el turno pasa sin capturar. La partida termina al completar el tablero,
   por tiempo global o al alcanzar el máximo opcional de 2–128 turnos individuales
-  (predeterminado 64).
+  (predeterminado 64). Durante la partida se muestran a la vez el tiempo global
+  restante y el tiempo del turno actual.
+- Las sesiones guardadas se verifican con Supabase Auth al iniciar la aplicación,
+  al volver a la pestaña y periódicamente. Si Auth rechaza el token o ha caducado,
+  se cierra la sesión local; los errores temporales de red no la invalidan.
 - Se puede capturar una casilla vacía si comparte un lado con una casilla propia.
   Las diagonales no cuentan.
 - La puntuación suma el valor de la casilla; capturar junto a dos o más casillas
@@ -148,7 +154,10 @@ Git de Vercel para que no haya una ruta que evite la comprobación de CI.
 - `src/infrastructure/supabase/supabase.test.js` comprueba Auth REST,
   persistencia de salas públicas/privadas, códigos de acceso, errores HTTP,
   reclamación condicional, WebSocket, presencia, reconexión y cierre.
-- La interfaz no requiere tests según los requisitos del proyecto.
+- `src/presentation/views/game.test.js` comprueba la presentación de los dos
+  temporizadores del modo por turnos y los turnos restantes.
+- `src/presentation/i18n.test.js` comprueba el cambio de idioma para etiquetas
+  traducidas.
 
 Para obtener capturas de la ejecución y del informe de cobertura, ejecuta
 `npm test` y `npm run coverage` localmente.

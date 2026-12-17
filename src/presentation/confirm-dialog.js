@@ -1,11 +1,12 @@
 import { escapeHtml } from "./escape-html.js";
+import { t } from "./i18n.js";
 
 /** Crea la acción de confirmación modal usada por los flujos destructivos. */
 export function createConfirmAction(view) {
   let confirmationOpen = false;
   let actionInProgress = false;
 
-  function askConfirmation({ title, message, confirmText, cancelText = "Cancelar", danger = false }) {
+  function askConfirmation({ title, message, confirmText, cancelText = t("Cancel"), danger = false }) {
     if (confirmationOpen) return Promise.resolve(false);
     confirmationOpen = true;
     return new Promise(resolve => {
@@ -14,7 +15,7 @@ export function createConfirmAction(view) {
       overlay.className = "confirm-backdrop";
       overlay.innerHTML = `
         <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" tabindex="-1">
-          <div class="eyebrow">Confirmación</div>
+          <div class="eyebrow">${t("Confirmation")}</div>
           <h2 id="confirm-title">${escapeHtml(title)}</h2>
           <p id="confirm-message">${escapeHtml(message)}</p>
           <div class="confirm-actions">

@@ -10,11 +10,15 @@
   <main id="app">
     <header class="topbar">
       <a class="brand" href="#/">NUMBER <span>CLASH</span><small>.io</small></a>
-      <nav><a href="#/">Inici</a><a href="#/play">Jugar</a><a href="#/history">Historial</a></nav>
-      <div id="account"><span id="user-label">Mode convidat</span></div>
+      <nav><a href="#/" data-i18n="Home">Inici</a><a href="#/play" data-i18n="Play">Jugar</a><a href="#/history" data-i18n="History">Historial</a></nav>
+      <div id="account"><span id="user-label">Mode convidat</span>
+        <select id="language-select" data-i18n-aria-label="Language" aria-label="Idioma">
+          <option value="va">Valencià</option><option value="es">Español</option><option value="en">English</option>
+        </select>
+      </div>
     </header>
     <section id="view" class="view"></section>
-    <footer>Number Clash.io · Joc de tauler en temps real</footer>
+    <footer data-i18n="Number Clash.io · Real-time board game">Number Clash.io · Joc de tauler en temps real</footer>
   </main>
   <script type="module" src="/src/main.js"></script>
 </body>

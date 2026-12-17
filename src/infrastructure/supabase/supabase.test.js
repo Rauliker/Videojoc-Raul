@@ -23,6 +23,40 @@ describe("Supabase communication adapter", () => {
   it("fails clearly when auth is attempted without configuration", async () => {
     await expect(db.signIn("a@b.com", "secret")).rejects.toThrow("Configura Supabase");
     await expect(db.signUp("a@b.com", "secret")).rejects.toThrow("Configura Supabase");
+    await expect(db.refreshSession("refresh-token")).rejects.toThrow("Configura Supabase");
+    await expect(db.getCurrentUser("token")).rejects.toThrow("Configura Supabase");
+  });
+  it("refreshes a session and treats rejected refresh tokens as invalid", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-key");
+    vi.resetModules();
+    db = await import("./index.js");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "new-token" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(db.refreshSession("old-refresh-token")).resolves.toEqual({ access_token: "new-token" });
+    await expect(db.refreshSession("revoked-refresh-token")).resolves.toBeNull();
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/v1/token?grant_type=refresh_token");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ refresh_token: "old-refresh-token" });
+  });
+  it("checks whether a stored access token still belongs to a valid user", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-key");
+    vi.resetModules();
+    db = await import("./index.js");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "user-1" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 401 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(db.getCurrentUser("valid-token")).resolves.toEqual({ id: "user-1" });
+    await expect(db.getCurrentUser("expired-token")).resolves.toBeNull();
+    await expect(db.getCurrentUser("revoked-token")).resolves.toBeNull();
+    expect(fetchMock.mock.calls[0][0]).toBe("https://example.supabase.co/auth/v1/user");
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer valid-token");
   });
   it("uses the REST auth endpoints and surfaces provider error messages", async () => {
     vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");

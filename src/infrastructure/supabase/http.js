@@ -42,6 +42,31 @@ export async function signIn(email, password) {
   return data;
 }
 
+/** Renueva una sesión vigente usando el refresh token de Supabase Auth. */
+export async function refreshSession(refreshToken) {
+  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
+  const response = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+    method: "POST",
+    headers: { apikey: key, "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: refreshToken })
+  });
+  if (response.status === 400 || response.status === 401 || response.status === 403) return null;
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.msg || data.message || `Supabase Auth error ${response.status}`);
+  return data;
+}
+
+/** Comprueba en Supabase Auth que el token todavía identifica a un usuario válido. */
+export async function getCurrentUser(token) {
+  if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
+  const response = await fetch(`${url}/auth/v1/user`, {
+    headers: { apikey: key, Authorization: `Bearer ${token}` }
+  });
+  if (response.status === 401 || response.status === 403) return null;
+  if (!response.ok) throw new Error(`Supabase Auth error ${response.status}: ${await response.text()}`);
+  return response.json();
+}
+
 /** Lista las salas públicas que todavía esperan a un segundo jugador. */
 export async function listWaitingMatches() {
   return request("matches?status=eq.waiting&visibility=eq.public&select=id,created_at,host_name,match_name,state&order=created_at.desc");
