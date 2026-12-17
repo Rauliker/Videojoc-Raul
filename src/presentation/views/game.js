@@ -3,7 +3,7 @@ import { canCapture, getPlayerTurnsRemaining } from "../../domain/game.js";
 import { t } from "../i18n.js";
 
 /** Presenta el tauler i el resultat actual sense gestionar estat ni connexions. */
-export function renderGameView({ state, player, demo, notice, winner, secondsLeft, gameSecondsLeft = secondsLeft, scorePulseUntil }) {
+export function renderGameView({ state, player, notice, winner, secondsLeft, gameSecondsLeft = secondsLeft, scorePulseUntil }) {
   const finished = state.status === "finished";
   const options = state.options || { gridSize: 8, mode: "timed", maxMovesPerPlayer: 64 };
   const turnMode = options.mode === "turns";
@@ -26,7 +26,7 @@ export function renderGameView({ state, player, demo, notice, winner, secondsLef
               : t("Game finished");
   const visibleNotice = notice;
   return `
-        <div class="row" style="justify-content:space-between"><button class="secondary" id="back">${finished ? `← ${t("Start")}` : t("Back and finish")}</button><span class="muted">${demo ? t("Demo mode") : t("Online match")} · ${player === 1 ? t("You play blue") : t("You play red")}</span></div>
+        <div class="row" style="justify-content:space-between"><button class="secondary" id="back">${finished ? `← ${t("Start")}` : t("Back and finish")}</button><span class="muted">${t("Online match")} · ${player === 1 ? t("You play blue") : t("You play red")}</span></div>
       ${visibleNotice ? `<div class="notice${finished ? " result-notice" : ""}" aria-live="polite">${escapeHtml(visibleNotice)}</div>` : ""}
         <div class="hero"><div class="eyebrow">${finished ? t("Game finished") : turnMode ? `${t("Turn of")} ${escapeHtml(turnPlayerName)}` : escapeHtml(state.match_name || t("Conquer the board"))}</div>
           ${finished ? `<div class="timer">${t("Game over")}</div>` : `<div class="game-timers"><div><div class="muted">${t("Game time")}</div><div class="timer timer-game">${gameSecondsLeft}s</div></div>${turnMode ? `<div><div class="muted">${t("Turn time")}</div><div class="timer timer-turn">${secondsLeft}s</div></div>` : ""}</div>`}</div>

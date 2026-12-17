@@ -16,7 +16,6 @@ export function renderHomeView({ notice, session, name }) {
           <label>${t("Email")}</label><input id="email" type="email" placeholder="you@example.com">
           <label>${t("Password")}</label><input id="password" type="password" placeholder="${t("Minimum 6 characters")}">
           <div class="row"><button id="login">${t("Sign in")}</button><button class="secondary" id="register">${t("Register")}</button></div>`}
-        <p class="muted">${t("You can also play as a guest in demo mode.")}</p>
       </section>
       <section class="panel"><h2>${t("Public matches waiting for a rival")}</h2><div id="matches" class="list"><div class="empty">...</div></div>
         <label for="private-code">${t("Join with a private code")}</label>

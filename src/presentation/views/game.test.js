@@ -24,7 +24,7 @@ describe("game view", () => {
     };
 
     const html = renderGameView({
-      state, player: 1, demo: false, notice: "", winner: null, secondsLeft: 13, gameSecondsLeft: 80, scorePulseUntil: 0
+      state, player: 1, notice: "", winner: null, secondsLeft: 13, gameSecondsLeft: 80, scorePulseUntil: 0
     });
 
     expect(html).toContain("2 torns restants");
