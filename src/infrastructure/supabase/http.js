@@ -72,6 +72,11 @@ export async function listWaitingMatches() {
   return request("matches?status=eq.waiting&visibility=eq.public&select=id,created_at,host_name,match_name,state&order=created_at.desc");
 }
 
+/** Lista las partidas públicas finalizadas más recientes para calcular el ranking. */
+export async function listPublicFinishedMatches() {
+  return request("matches?status=eq.finished&visibility=eq.public&select=state,finished_at&order=finished_at.desc.nullslast&limit=500");
+}
+
 /** Obtiene el historial finalizado asociado a la identidad del jugador. */
 export async function listFinishedMatches(playerId, token) {
   const participantFilter = encodeURIComponent(`(player1_id.eq.${playerId},player2_id.eq.${playerId})`);
@@ -125,12 +130,18 @@ export async function claimPrivateMatch(id, state, token, player2Id, roomCode) {
   }, token);
 }
 
-/** Persiste una jugada solo si la partida continúa activa. */
-export async function updateMatch(id, patch, token) {
-  return request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.playing`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify(patch)
+/** Persiste metadatos de partida y, si corresponde, solo la casilla modificada. */
+export async function updateMatch(id, patch, token, changedCell = null) {
+  const state = { ...patch.state };
+  delete state.board;
+  return request("rpc/update_match_state", {
+    method: "POST",
+    body: JSON.stringify({
+      p_match_id: id,
+      p_state: state,
+      p_cell_id: changedCell?.id ?? null,
+      p_cell: changedCell
+    })
   }, token);
 }
 

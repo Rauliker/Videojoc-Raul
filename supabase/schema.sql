@@ -145,14 +145,69 @@ begin
 end;
 $$;
 
+-- Actualiza el estado de una partida y aplica una única celda al JSONB del tablero.
+drop function if exists public.update_match_state(uuid, jsonb, integer, jsonb);
+create function public.update_match_state(
+  p_match_id uuid,
+  p_state jsonb,
+  p_cell_id integer default null,
+  p_cell jsonb default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  current_board jsonb;
+begin
+  if p_state is null or jsonb_typeof(p_state) <> 'object' or p_state ? 'board' then
+    raise exception 'El estado de partida debe omitir el tablero.';
+  end if;
+  if (p_cell_id is null and p_cell is not null)
+     or (p_cell_id is not null and (
+       p_cell_id < 0
+       or p_cell is null
+       or jsonb_typeof(p_cell) <> 'object'
+       or p_cell->>'id' <> p_cell_id::text
+       or p_cell->>'owner' not in ('1', '2')
+     )) then
+    raise exception 'La casilla modificada no es válida.';
+  end if;
+
+  select state->'board' into current_board
+  from public.matches
+  where id = p_match_id and status = 'playing'
+  for update;
+  if not found then return false; end if;
+  if current_board is null or jsonb_typeof(current_board) <> 'array' then
+    raise exception 'La partida no tiene un tablero válido.';
+  end if;
+
+  if p_cell_id is not null then
+    if p_cell_id >= jsonb_array_length(current_board) then
+      raise exception 'La casilla modificada no existe en el tablero.';
+    end if;
+    current_board := jsonb_set(current_board, array[p_cell_id::text], p_cell, false);
+  end if;
+
+  update public.matches
+  set state = (p_state - 'board') || jsonb_build_object('board', current_board)
+  where id = p_match_id and status = 'playing';
+  return found;
+end;
+$$;
+
 revoke all on function public.create_private_match(text, text, text, jsonb, text) from public;
 revoke all on function public.fetch_match_by_id(uuid, text) from public;
 revoke all on function public.find_private_match(text) from public;
 revoke all on function public.claim_private_match(uuid, jsonb, text, text) from public;
+revoke all on function public.update_match_state(uuid, jsonb, integer, jsonb) from public;
 grant execute on function public.create_private_match(text, text, text, jsonb, text) to anon, authenticated;
 grant execute on function public.fetch_match_by_id(uuid, text) to anon, authenticated;
 grant execute on function public.find_private_match(text) to anon, authenticated;
 grant execute on function public.claim_private_match(uuid, jsonb, text, text) to anon, authenticated;
+grant execute on function public.update_match_state(uuid, jsonb, integer, jsonb) to anon, authenticated;
 
 alter table public.matches enable row level security;
 

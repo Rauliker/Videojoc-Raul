@@ -33,11 +33,21 @@ describe("Supabase communication adapter", () => {
     db = await import("./index.js");
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "new-token" }), { status: 200 }))
-      .mockResolvedValueOnce(new Response("{}", { status: 400 }));
+      .mockResolvedValueOnce(new Response("{}", { status: 400 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 401 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 403 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ msg: "refresh msg" }), { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "refresh message" }), { status: 500 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(db.refreshSession("old-refresh-token")).resolves.toEqual({ access_token: "new-token" });
     await expect(db.refreshSession("revoked-refresh-token")).resolves.toBeNull();
+    await expect(db.refreshSession("unauthorized-refresh-token")).resolves.toBeNull();
+    await expect(db.refreshSession("forbidden-refresh-token")).resolves.toBeNull();
+    await expect(db.refreshSession("failed-refresh-token")).rejects.toThrow("refresh msg");
+    await expect(db.refreshSession("failed-refresh-token")).rejects.toThrow("refresh message");
+    await expect(db.refreshSession("failed-refresh-token")).rejects.toThrow("Supabase Auth error 500");
     expect(fetchMock.mock.calls[0][0]).toContain("/auth/v1/token?grant_type=refresh_token");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ refresh_token: "old-refresh-token" });
   });
@@ -49,12 +59,14 @@ describe("Supabase communication adapter", () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: "user-1" }), { status: 200 }))
       .mockResolvedValueOnce(new Response("{}", { status: 401 }))
-      .mockResolvedValueOnce(new Response("{}", { status: 403 }));
+      .mockResolvedValueOnce(new Response("{}", { status: 403 }))
+      .mockResolvedValueOnce(new Response("user endpoint failure", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(db.getCurrentUser("valid-token")).resolves.toEqual({ id: "user-1" });
     await expect(db.getCurrentUser("expired-token")).resolves.toBeNull();
     await expect(db.getCurrentUser("revoked-token")).resolves.toBeNull();
+    await expect(db.getCurrentUser("server-error-token")).rejects.toThrow("Supabase Auth error 500: user endpoint failure");
     expect(fetchMock.mock.calls[0][0]).toBe("https://example.supabase.co/auth/v1/user");
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer valid-token");
   });
@@ -83,6 +95,7 @@ describe("Supabase communication adapter", () => {
   });
   it("rejects database calls without configuration", async () => {
     await expect(db.listWaitingMatches()).rejects.toThrow("Configura Supabase");
+    await expect(db.listPublicFinishedMatches()).rejects.toThrow("Configura Supabase");
     await expect(db.createMatch({}, "")).rejects.toThrow("Configura Supabase");
     await expect(db.listFinishedMatches("player-1", "")).rejects.toThrow("Configura Supabase");
     await expect(db.fetchMatch("id", "")).rejects.toThrow("Configura Supabase");
@@ -125,11 +138,23 @@ describe("Supabase communication adapter", () => {
     await expect(db.listWaitingMatches()).resolves.toEqual([{ id: "match-2" }]);
     await expect(db.listWaitingMatches()).rejects.toThrow("Supabase error 503: database unavailable");
     await expect(db.fetchMatch("missing", "token")).resolves.toBeNull();
-    await db.updateMatch("match-1", {}, null);
+    await db.updateMatch("match-1", { state: { board: [], version: 0 } }, null);
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer token");
     expect(fetchMock.mock.calls[1][0]).toContain("status=eq.waiting");
     expect(fetchMock.mock.calls[1][0]).toContain("visibility=eq.public");
     expect(fetchMock.mock.calls[4][1].headers.Authorization).toBe("Bearer test-key");
+  });
+  it("lists recent public finished matches for the leaderboard", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-key");
+    vi.resetModules();
+    db = await import("./index.js");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([{ state: { status: "finished" } }]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(db.listPublicFinishedMatches()).resolves.toEqual([{ state: { status: "finished" } }]);
+    expect(fetchMock.mock.calls[0][0]).toContain("matches?status=eq.finished&visibility=eq.public");
+    expect(fetchMock.mock.calls[0][0]).toContain("limit=500");
   });
   it("creates and finds private rooms through REST functions", async () => {
     vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
@@ -416,7 +441,7 @@ describe("Supabase communication adapter", () => {
     expect(fetchMock.mock.calls[0][1].body).toContain('"finish_reason":null');
     expect(fetchMock.mock.calls[0][1].body).toContain('"left_player":null');
   });
-  it("does not allow stale moves to overwrite a finished match", async () => {
+  it("updates one board cell without sending the full board to Supabase", async () => {
     vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
     vi.stubEnv("VITE_SUPABASE_ANON_KEY", "test-key");
     vi.resetModules();
@@ -424,7 +449,15 @@ describe("Supabase communication adapter", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await db.updateMatch("match-1", { state: { version: 3 } }, "token");
-    expect(fetchMock.mock.calls[0][0]).toContain("status=eq.playing");
+    const board = [{ id: 0, owner: 1 }, { id: 1, owner: 0 }];
+    const changedCell = { id: 1, owner: 2, value: 3 };
+    await db.updateMatch("match-1", { state: { board, version: 3, scores: { 1: 0, 2: 3 } } }, "token", changedCell);
+    expect(fetchMock.mock.calls[0][0]).toContain("/rpc/update_match_state");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      p_match_id: "match-1",
+      p_state: { version: 3, scores: { 1: 0, 2: 3 } },
+      p_cell_id: 1,
+      p_cell: changedCell
+    });
   });
 });

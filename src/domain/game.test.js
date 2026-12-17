@@ -124,6 +124,7 @@ describe("game logic", () => {
     expect(getPlayerTurnsRemaining({ ...turns, turns_played: 2 }, 1)).toBe(1);
     expect(getPlayerTurnsRemaining({ ...turns, turns_played: 2 }, 2)).toBe(1);
     expect(getPlayerTurnsRemaining(makeState({ mode: "turns" }), 1)).toBeNull();
+    expect(getPlayerTurnsRemaining({ ...turns, options: undefined }, 1)).toBeNull();
   });
   it("applies legal moves and enforces move and turn rules", () => {
     const timed = makeState({ maxMovesPerPlayer: 1 });

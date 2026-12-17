@@ -9,6 +9,7 @@ import { escapeHtml } from "./presentation/escape-html.js";
 import { renderGameView } from "./presentation/views/game.js";
 import { renderHistoryMatches, renderHistoryView } from "./presentation/views/history.js";
 import { renderHomeView } from "./presentation/views/home.js";
+import { renderLeaderboard } from "./presentation/views/leaderboard.js";
 import { renderLobbyView } from "./presentation/views/lobby.js";
 import { createMatchDialog } from "./presentation/create-match-dialog.js";
 import { applyStaticTranslations, getLocale, setLocale, t } from "./presentation/i18n.js";
@@ -154,7 +155,7 @@ function renderHome() {
   view.innerHTML = renderHomeView({ notice, session, name: name() });
   document.querySelector("#create").onclick = requestCreateMatch;
   document.querySelector("#join-private").onclick = joinPrivateMatch;
-  document.querySelector("#refresh").onclick = loadMatches;
+  document.querySelector("#refresh").onclick = refreshHomeData;
   document.querySelector("#logout")?.addEventListener("click", () => closeSession(t("Session closed.")));
   document.querySelector("#login")?.addEventListener("click", () => auth("login"));
   document.querySelector("#register")?.addEventListener("click", () => auth("register"));
@@ -169,6 +170,11 @@ function renderHome() {
     }
   }
   loadMatches();
+  loadLeaderboard();
+}
+function refreshHomeData() {
+  void loadMatches();
+  void loadLeaderboard();
 }
 /** Autentica o registra la cuenta y transforma errores del adaptador en avisos. */
 async function auth(kind) {
@@ -185,6 +191,20 @@ async function auth(kind) {
   } catch (e) { show(e.message); }
 }
 /** Actualiza el listado de salas sin permitir que respuestas antiguas lo reemplacen. */
+async function loadLeaderboard() {
+  const ranking = document.querySelector("#leaderboard");
+  if (!ranking) return;
+  if (!db.isConfigured()) {
+    ranking.innerHTML = `<div class="empty">${t("Configure Supabase to show the online ranking.")}</div>`;
+    return;
+  }
+  try {
+    const matches = await db.listPublicFinishedMatches();
+    ranking.innerHTML = renderLeaderboard(matches, getWinner);
+  } catch (error) {
+    ranking.innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
 async function loadMatches() {
   const requestId = ++matchesRequestId;
   const list = document.querySelector("#matches");
@@ -617,7 +637,7 @@ async function makeMove(player, index, demo) {
   }
   if (!demo) {
     channel?.send({ state });
-    try { await db.updateMatch(currentMatch.id, { state }, token()); } catch (e) { notice = e.message; }
+    try { await db.updateMatch(currentMatch.id, { state }, token(), state.board[index]); } catch (e) { notice = e.message; }
   }
   renderGame(player, demo);
 }

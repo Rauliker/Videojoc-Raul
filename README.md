@@ -29,6 +29,9 @@ supabase/schema.sql               Esquema y políticas de la base de datos
 El dominio no depende de la interfaz ni del servidor. La infraestructura expone
 operaciones de Supabase sin SDK, y las vistas reciben datos y generan HTML; el
 punto de entrada conecta esas capas y coordina las acciones del juego.
+La página principal incluye un ranking de los diez primeros jugadores, calculado
+por victorias y desempate por puntos entre las 500 partidas públicas finalizadas
+más recientes, además de la lista de salas que esperan rival.
 
 ## Reglas y opciones
 
@@ -76,6 +79,9 @@ La tabla `public.matches` guarda una fila por sala:
   turnos, puntuaciones, nombres, marcas de tiempo, versión y motivo de finalización.
 - `finished_at`, `finish_reason` y `left_player` permiten consultar el historial
   sin reconstruir el resultado desde eventos.
+- El ranking consulta únicamente partidas finalizadas y públicas; el cliente
+  agrupa las estadísticas por nombre visible. No incluye partidas privadas ni
+  pretende ser una clasificación global histórica.
 - Las partidas privadas generan un código aleatorio de 12 caracteres. Solo se
   muestra en el lobby local del anfitrión; se guarda en claro en
   `private_room_codes`, una tabla no publicada por Realtime y sin permisos de
@@ -85,13 +91,15 @@ La tabla `public.matches` guarda una fila por sala:
   volver a crearse, porque ese código original no se puede recuperar.
 
 El tablero se envía como parte del campo JSONB `state`; la aplicación genera un
-nuevo arreglo al capturar una casilla y persiste el nuevo estado. Las consultas
-de unión y finalización filtran también por el estado esperado para evitar que
-dos clientes reclamen o finalicen la misma sala a la vez. Realtime notifica los
-cambios de la tabla y los mensajes de la partida; `version` permite ignorar
-estados entrantes antiguos. Esto no es un bloqueo transaccional de jugadas: una
-validación autoritativa del servidor sigue siendo necesaria para evitar
-actualizaciones concurrentes incompatibles.
+nuevo arreglo local al capturar una casilla. Para persistir una jugada, la RPC
+`update_match_state` modifica solo esa posición del array mediante `jsonb_set`;
+el resto del estado (marcador, turno y versión) se actualiza junto con ella.
+Los clientes reciben el snapshot completo por Realtime. Las consultas de unión
+y finalización filtran también por el estado esperado para evitar que dos
+clientes reclamen o finalicen la misma sala a la vez; `version` permite ignorar
+estados entrantes antiguos. La RPC no valida las reglas ni serializa jugadas
+concurrentes: para una competición real, el servidor debe validar movimientos
+y versiones antes de persistirlos.
 
 **Seguridad:** los códigos de sala se almacenan en claro en una tabla privada;
 esta opción evita depender del soporte del navegador para calcular hashes, pero

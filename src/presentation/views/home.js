@@ -23,5 +23,7 @@ export function renderHomeView({ notice, session, name }) {
         <div class="row"><input id="private-code" maxlength="12" minlength="12" autocomplete="off" autocapitalize="characters" placeholder="${t("Match code")}"><button id="join-private">${t("Join")}</button></div>
       </section>
     </div>
+    <section class="panel"><h2>${t("Ranking")}</h2><p class="muted">${t("Top players from recent public matches")}</p>
+      <div id="leaderboard" class="list"><div class="empty">${t("Loading ranking...")}</div></div></section>
     <section class="panel"><h2>${t("How to play?")}</h2><p class="muted">${t("Select an empty square next to your territory. You score the value shown. If at least two of your squares are adjacent, you get +2 extra points.")}</p></section>`;
 }

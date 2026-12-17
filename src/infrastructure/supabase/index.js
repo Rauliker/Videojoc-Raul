@@ -9,6 +9,7 @@ export {
   refreshSession,
   getCurrentUser,
   listWaitingMatches,
+  listPublicFinishedMatches,
   listFinishedMatches,
   createMatch,
   createPrivateMatch,
