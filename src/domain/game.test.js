@@ -21,12 +21,27 @@ function makeState(options = {}, overrides = {}) {
 }
 
 describe("game logic", () => {
-  it("creates an 8x8 board with valid values and starting corners", () => {
+  it("creates an 8x8 board with valid values and a random starting corner pair", () => {
     const board = createBoard(() => 0.5);
     expect(board).toHaveLength(64);
     expect(board.every(c => c.value === 3)).toBe(true);
-    expect(board[0].owner).toBe(1);
-    expect(board[63].owner).toBe(2);
+    expect(board[56].owner).toBe(1);
+    expect(board[7].owner).toBe(2);
+  });
+  it("places the starting players in a random diagonal corner pair", () => {
+    const cases = [
+      [0, 0, 63],
+      [0.25, 7, 56],
+      [0.5, 56, 7],
+      [0.999, 63, 0]
+    ];
+
+    for (const [randomValue, player1Corner, player2Corner] of cases) {
+      const board = createBoard(8, () => randomValue);
+      expect(board[player1Corner].owner).toBe(1);
+      expect(board[player2Corner].owner).toBe(2);
+      expect(board.filter(cell => cell.owner !== 0)).toHaveLength(2);
+    }
   });
   it("creates boards with the configured dimensions", () => {
     const board = createBoard(4, () => 0);

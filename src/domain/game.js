@@ -48,10 +48,15 @@ export function createBoard(size = SIZE, random = Math.random) {
     random = size;
     size = SIZE;
   }
+  const corners = [0, size - 1, size * (size - 1), size * size - 1];
+  const player1CornerIndex = Math.min(corners.length - 1, Math.floor(random() * corners.length));
+  const player1Corner = corners[player1CornerIndex];
+  const player2Corner = corners[corners.length - 1 - player1CornerIndex];
+
   return Array.from({ length: size * size }, (_, index) => ({
     id: index,
     value: 1 + Math.floor(random() * 5),
-    owner: index === 0 ? 1 : index === size * size - 1 ? 2 : 0
+    owner: index === player1Corner ? 1 : index === player2Corner ? 2 : 0
   }));
 }
 
