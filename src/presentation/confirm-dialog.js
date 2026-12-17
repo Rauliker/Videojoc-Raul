@@ -1,7 +1,6 @@
 import { escapeHtml } from "./escape-html.js";
 import { t } from "./i18n.js";
 
-/** Crea la acción de confirmación modal usada por los flujos destructivos. */
 export function createConfirmAction(view) {
   let confirmationOpen = false;
   let actionInProgress = false;

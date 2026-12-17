@@ -1,7 +1,3 @@
-/**
- * Reglas puras del juego: dimensiones, movimientos válidos, puntuación y final.
- * Este módulo no depende de la interfaz ni del servidor.
- */
 export const SIZE = 8;
 export const DURATION_SECONDS = 60;
 export const GAME_LIMITS = Object.freeze({
@@ -26,7 +22,6 @@ export const DEFAULT_GAME_OPTIONS = Object.freeze({
   secondsPerTurn: 15
 });
 
-/** Rechaza opciones fuera de rango antes de crear o iniciar una partida. */
 export function validateGameOptions(options) {
   const value = { ...DEFAULT_GAME_OPTIONS, ...options };
   const boundedValues = [
@@ -48,7 +43,6 @@ export function validateGameOptions(options) {
   return value;
 }
 
-/** Crea el tablero inicial; el generador inyectable permite pruebas deterministas. */
 export function createBoard(size = SIZE, random = Math.random) {
   if (typeof size === "function") {
     random = size;
@@ -61,7 +55,6 @@ export function createBoard(size = SIZE, random = Math.random) {
   }));
 }
 
-/** Devuelve los vecinos ortogonales que existen dentro del tablero. */
 export function neighbours(index, size = SIZE) {
   const row = Math.floor(index / size);
   const col = index % size;
@@ -73,7 +66,6 @@ export function neighbours(index, size = SIZE) {
   ];
 }
 
-/** Comprueba que una casilla vacía toque al menos una casilla del jugador. */
 export function canCapture(board, player, index) {
   if (!Array.isArray(board) || board.length === 0) return false;
   if (![1, 2].includes(player) || !Number.isInteger(index) || index < 0 || index >= board.length) return false;
@@ -83,7 +75,6 @@ export function canCapture(board, player, index) {
   return neighbours(index, size).some(i => board[i].owner === player);
 }
 
-/** Captura una casilla sin mutar el tablero original y calcula su puntuación. */
 export function captureCell(board, player, index) {
   if (!canCapture(board, player, index)) return { ok: false, board, points: 0, reason: "invalid-move" };
   const adjacentOwned = neighbours(index, Math.sqrt(board.length)).filter(i => board[i].owner === player).length;
@@ -92,24 +83,20 @@ export function captureCell(board, player, index) {
   return { ok: true, board: next, points, bonus: adjacentOwned >= 2 ? 2 : 0 };
 }
 
-/** Devuelve 1 o 2 según la puntuación, o 0 si hay empate. */
 export function getWinner(scores) {
   if (scores[1] === scores[2]) return 0;
   return scores[1] > scores[2] ? 1 : 2;
 }
 
-/** Indica si el plazo de la partida ha terminado. */
 export function isGameOver(endsAt, now = Date.now()) {
   return now >= endsAt;
 }
 
-/** Indica si todas las casillas válidas del tablero tienen propietario. */
 export function isBoardFull(board) {
   if (!Array.isArray(board) || board.length === 0 || !Number.isInteger(Math.sqrt(board.length))) return false;
   return board.every(cell => cell.owner === 1 || cell.owner === 2);
 }
 
-/** Devuelve los turnos que le quedan a cada jugador cuando hay un límite configurado. */
 export function getPlayerTurnsRemaining(state, player) {
   const options = validateGameOptions(state.options || DEFAULT_GAME_OPTIONS);
   if (options.mode !== "turns" || options.turnEndCondition !== "max_turns" || ![1, 2].includes(player)) {
@@ -120,7 +107,6 @@ export function getPlayerTurnsRemaining(state, player) {
   return Math.max(0, options.maxTurns - turnsTaken);
 }
 
-/** Devuelve el motivo de finalización o null mientras la partida siga activa. */
 export function getFinishReason(state, now = Date.now()) {
   const options = validateGameOptions(state.options || DEFAULT_GAME_OPTIONS);
   if (isBoardFull(state.board)) return "board_full";
@@ -136,7 +122,6 @@ export function getFinishReason(state, now = Date.now()) {
   return null;
 }
 
-/** Aplica una captura y avanza el turno cuando se juega por turnos. */
 export function applyMove(state, player, index, now = Date.now()) {
   if (state.status !== "playing") return { ok: false, state, reason: "game-not-active" };
   const options = validateGameOptions(state.options || DEFAULT_GAME_OPTIONS);
@@ -164,7 +149,6 @@ export function applyMove(state, player, index, now = Date.now()) {
   };
   return { ok: true, state: next, finishReason: getFinishReason(next, now) };
 }
-/** Cambia de jugador al agotarse el tiempo individual sin realizar una jugada. */
 export function passExpiredTurn(state, now = Date.now()) {
   if (state.status !== "playing" || state.options?.mode !== "turns") {
     return { ok: false, state, reason: "not-turn-mode" };

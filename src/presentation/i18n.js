@@ -150,7 +150,7 @@ const translations = {
 const storedLocale = globalThis.localStorage?.getItem("nc_language");
 let locale = languages.includes(storedLocale)
   ? storedLocale
-  : "es";
+  : "va";
 
 export function getLocale() {
   return locale;

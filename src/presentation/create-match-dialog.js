@@ -2,7 +2,6 @@ import { DEFAULT_GAME_OPTIONS, GAME_LIMITS } from "../domain/game.js";
 import { escapeHtml } from "./escape-html.js";
 import { t } from "./i18n.js";
 
-/** Recoge el nombre, la privacidad y las reglas iniciales antes de crear la sala. */
 export function createMatchDialog(view) {
   const limits = GAME_LIMITS;
   const defaults = DEFAULT_GAME_OPTIONS;

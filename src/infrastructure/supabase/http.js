@@ -1,6 +1,5 @@
 import { isConfigured, key, url } from "./config.js";
 
-/** Ejecuta una petición REST y convierte los errores de Supabase en errores visibles. */
 async function request(path, options = {}, token = key) {
   if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/rest/v1/${path}`, {
@@ -16,7 +15,6 @@ async function request(path, options = {}, token = key) {
   return response.status === 204 ? null : response.json();
 }
 
-/** Registra una cuenta mediante la API Auth REST, sin usar el SDK de Supabase. */
 export async function signUp(email, password) {
   if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/auth/v1/signup`, {
@@ -29,7 +27,6 @@ export async function signUp(email, password) {
   return data;
 }
 
-/** Inicia sesión mediante la API Auth REST, sin usar el SDK de Supabase. */
 export async function signIn(email, password) {
   if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/auth/v1/token?grant_type=password`, {
@@ -42,7 +39,6 @@ export async function signIn(email, password) {
   return data;
 }
 
-/** Renueva una sesión vigente usando el refresh token de Supabase Auth. */
 export async function refreshSession(refreshToken) {
   if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
@@ -56,7 +52,6 @@ export async function refreshSession(refreshToken) {
   return data;
 }
 
-/** Comprueba en Supabase Auth que el token todavía identifica a un usuario válido. */
 export async function getCurrentUser(token) {
   if (!isConfigured()) throw new Error("Configura Supabase al fitxer .env");
   const response = await fetch(`${url}/auth/v1/user`, {
@@ -67,23 +62,19 @@ export async function getCurrentUser(token) {
   return response.json();
 }
 
-/** Lista las salas públicas que todavía esperan a un segundo jugador. */
 export async function listWaitingMatches() {
   return request("matches?status=eq.waiting&visibility=eq.public&select=id,created_at,host_name,match_name,state&order=created_at.desc");
 }
 
-/** Lista las partidas públicas finalizadas más recientes para calcular el ranking. */
 export async function listPublicFinishedMatches() {
   return request("matches?status=eq.finished&visibility=eq.public&select=state,finished_at&order=finished_at.desc.nullslast&limit=500");
 }
 
-/** Obtiene el historial finalizado asociado a la identidad del jugador. */
 export async function listFinishedMatches(playerId, token) {
   const participantFilter = encodeURIComponent(`(player1_id.eq.${playerId},player2_id.eq.${playerId})`);
   return request(`matches?status=eq.finished&or=${participantFilter}&select=id,created_at,host_name,player1_id,player2_id,finished_at,finish_reason,left_player,state&order=finished_at.desc.nullslast`, {}, token);
 }
 
-/** Crea una sala y devuelve la fila que genera Postgres. */
 export async function createMatch(match, token) {
   const rows = await request("matches", {
     method: "POST",
@@ -93,7 +84,6 @@ export async function createMatch(match, token) {
   return rows[0];
 }
 
-/** Crea una sala privada y guarda su código de acceso en una transacción SQL. */
 export async function createPrivateMatch(match, roomCode, token) {
   const id = await request("rpc/create_private_match", {
     method: "POST",
@@ -108,7 +98,6 @@ export async function createPrivateMatch(match, roomCode, token) {
   return { id };
 }
 
-/** Busca una sala privada usando su código de acceso. */
 export async function findPrivateMatch(roomCode, token) {
   const rows = await request("rpc/find_private_match", {
     method: "POST",
@@ -117,7 +106,6 @@ export async function findPrivateMatch(roomCode, token) {
   return rows[0] || null;
 }
 
-/** Reclama una sala privada solo si todavía no tiene rival. */
 export async function claimPrivateMatch(id, state, token, player2Id, roomCode) {
   return request("rpc/claim_private_match", {
     method: "POST",
@@ -130,7 +118,6 @@ export async function claimPrivateMatch(id, state, token, player2Id, roomCode) {
   }, token);
 }
 
-/** Persiste metadatos de partida y, si corresponde, solo la casilla modificada. */
 export async function updateMatch(id, patch, token, changedCell = null) {
   const state = { ...patch.state };
   delete state.board;
@@ -145,7 +132,6 @@ export async function updateMatch(id, patch, token, changedCell = null) {
   }, token);
 }
 
-/** Reclama una sala pendiente mediante una actualización condicional atómica. */
 export async function claimMatch(id, state, token, player2Id) {
   const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.waiting`, {
     method: "PATCH",
@@ -155,7 +141,6 @@ export async function claimMatch(id, state, token, player2Id) {
   return rows.length > 0;
 }
 
-/** Finaliza una partida solo si conserva el estado esperado. */
 export async function finishMatch(id, state, token, { expectedStatus = "playing", keepalive = false } = {}) {
   const finishedAt = state.finished_at ? new Date(state.finished_at).toISOString() : new Date().toISOString();
   const rows = await request(`matches?id=eq.${encodeURIComponent(id)}&status=eq.${encodeURIComponent(expectedStatus)}`, {
@@ -173,7 +158,6 @@ export async function finishMatch(id, state, token, { expectedStatus = "playing"
   return rows.length > 0;
 }
 
-/** Recupera una partida por su identificador, o null si ya no existe. */
 export async function fetchMatch(id, token, roomCode = null) {
   const rows = await request("rpc/fetch_match_by_id", {
     method: "POST",

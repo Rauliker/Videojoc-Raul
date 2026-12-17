@@ -1,7 +1,6 @@
 import { escapeHtml } from "../escape-html.js";
 import { getLocale, t } from "../i18n.js";
 
-/** Construye el encabezado y el espacio de resultados del historial. */
 export function renderHistoryView(notice) {
   return `
     <div class="row history-heading"><div><div class="eyebrow">${t("Your results")}</div><h1>${t("History")}</h1></div><button class="secondary" id="history-refresh">${t("Update")}</button></div>
@@ -9,7 +8,6 @@ export function renderHistoryView(notice) {
     <div id="history-list" class="history-list"><div class="empty">${t("Loading history...")}</div></div>`;
 }
 
-/** Presenta partidas con su resultado, marcador y motivo de finalización. */
 export function renderHistoryMatches(matches, currentPlayerId, getWinner) {
   const playedMatches = matches.filter(match => match.state?.started_at && match.state?.status === "finished");
   return playedMatches.length ? playedMatches.map(match => {

@@ -2,7 +2,6 @@ import { escapeHtml } from "../escape-html.js";
 import { canCapture, getPlayerTurnsRemaining } from "../../domain/game.js";
 import { t } from "../i18n.js";
 
-/** Presenta el tauler i el resultat actual sense gestionar estat ni connexions. */
 export function renderGameView({ state, player, notice, winner, secondsLeft, gameSecondsLeft = secondsLeft, scorePulseUntil }) {
   const finished = state.status === "finished";
   const options = state.options || { gridSize: 8, mode: "timed", maxMovesPerPlayer: 64 };

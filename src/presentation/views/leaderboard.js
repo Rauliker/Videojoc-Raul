@@ -1,7 +1,6 @@
 import { escapeHtml } from "../escape-html.js";
 import { t } from "../i18n.js";
 
-/** Agrupa las victorias y puntos de las partidas públicas recientes por nombre. */
 export function buildLeaderboard(matches, getWinner) {
   const players = new Map();
   for (const match of matches) {
@@ -24,7 +23,6 @@ export function buildLeaderboard(matches, getWinner) {
     .slice(0, 10);
 }
 
-/** Renderiza las diez primeras posiciones o un mensaje cuando aún no hay datos. */
 export function renderLeaderboard(matches, getWinner) {
   const ranking = buildLeaderboard(matches, getWinner);
   if (!ranking.length) return `<div class="empty">${t("No ranked matches yet.")}</div>`;

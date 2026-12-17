@@ -1,7 +1,6 @@
 import { escapeHtml } from "../escape-html.js";
 import { t } from "../i18n.js";
 
-/** Presenta los detalles de la sala solo al anfitrión que la ha creado. */
 export function renderLobbyView({ notice, match, roomCode }) {
   return `
     <div class="row"><button class="secondary" id="back">← ${t("Start")}</button></div>

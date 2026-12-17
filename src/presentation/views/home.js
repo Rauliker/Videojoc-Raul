@@ -1,7 +1,6 @@
 import { escapeHtml } from "../escape-html.js";
 import { t } from "../i18n.js";
 
-/** Construye la vista de inicio; los eventos los conecta la capa de aplicación. */
 export function renderHomeView({ notice, session, name }) {
   return `
     <section class="hero"><div class="eyebrow">${t("Strategy · Speed · Competition")}</div>

@@ -14,7 +14,6 @@ import { renderLobbyView } from "./presentation/views/lobby.js";
 import { createMatchDialog } from "./presentation/create-match-dialog.js";
 import { applyStaticTranslations, getLocale, setLocale, t } from "./presentation/i18n.js";
 
-/** Punto de composición de la aplicación: coordina vistas, reglas y adaptadores. */
 const view = document.querySelector("#view");
 const userLabel = document.querySelector("#user-label");
 let session = JSON.parse(localStorage.getItem("nc_session") || "null");
@@ -39,7 +38,6 @@ const confirmAction = createConfirmAction(view);
 const openCreateMatchDialog = createMatchDialog(view);
 const name = () => session?.user?.email?.split("@")[0] || t("Guest");
 const token = () => session?.access_token;
-/** Conserva una identidad estable cuando la persona juega como invitada. */
 function playerId() {
   if (session?.user?.id) return session.user.id;
   let guestId = localStorage.getItem("nc_guest_id");
@@ -50,7 +48,6 @@ function playerId() {
   return guestId;
 }
 
-/** Persiste la sesión de Supabase y actualiza la etiqueta de cuenta. */
 function setSession(data) {
   session = data;
   localStorage.setItem("nc_session", JSON.stringify(data));
@@ -62,7 +59,6 @@ function syncLanguageChrome() {
   document.querySelector("#language-select").value = getLocale();
   userLabel.textContent = session ? name() : t("Guest mode");
 }
-/** Cierra una sesión revocada y actualiza la pantalla y las suscripciones. */
 function closeSession(message) {
   localStorage.removeItem("nc_session");
   session = null;
@@ -72,7 +68,6 @@ function closeSession(message) {
   lobbyChannelToken = null;
   show(message);
 }
-/** Confirma periódicamente con Supabase Auth que la sesión local siga vigente. */
 async function validateSession() {
   if (!session?.access_token || !db.isConfigured() || sessionValidation) return sessionValidation;
   let checkedSession = session;
@@ -117,16 +112,13 @@ async function validateSession() {
     sessionValidation = null;
   }
 }
-/** Selecciona la vista activa según el estado de navegación y de la partida. */
 function render() {
   if (currentMatch && ["playing", "finished"].includes(state?.status)) renderGame(currentPlayer);
   else if (currentMatch && state?.status === "waiting") renderLobby();
   else if (location.hash.startsWith("#/history")) renderHistory();
   else renderHome();
 }
-/** Muestra un aviso y vuelve a pintar la vista actual. */
 function show(message) { notice = message; render(); }
-/** Limpia la partida activa, sus temporizadores y vuelve a la pantalla inicial. */
 function resetHome() {
   currentMatch = null;
   state = null;
@@ -175,7 +167,6 @@ function refreshHomeData() {
   void loadMatches();
   void loadLeaderboard();
 }
-/** Autentica o registra la cuenta y transforma errores del adaptador en avisos. */
 async function auth(kind) {
   try {
     const email = document.querySelector("#email").value.trim();
@@ -189,7 +180,6 @@ async function auth(kind) {
         : t("Registration successful. Check your email to confirm your account, then sign in."));
   } catch (e) { show(e.message); }
 }
-/** Actualiza el listado de salas sin permitir que respuestas antiguas lo reemplacen. */
 async function loadLeaderboard() {
   const ranking = document.querySelector("#leaderboard");
   if (!ranking) return;
@@ -226,14 +216,12 @@ async function loadMatches() {
     if (requestId === matchesRequestId) list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
   }
 }
-/** Presenta el historial y conecta su acción de actualización. */
 function renderHistory() {
   syncLanguageChrome();
   view.innerHTML = renderHistoryView(notice);
   document.querySelector("#history-refresh").onclick = loadHistory;
   loadHistory();
 }
-/** Carga las partidas finalizadas y delega su presentación a la vista. */
 async function loadHistory() {
   const list = document.querySelector("#history-list");
   if (!list) return;
@@ -248,12 +236,10 @@ async function loadHistory() {
     list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
   }
 }
-/** Abre el diálogo de creación y valida las reglas antes de guardar la sala. */
 async function requestCreateMatch() {
   const setup = await openCreateMatchDialog({ creatorName: name() });
   if (setup) await createNewMatch(setup);
 }
-/** Crea una sala en Supabase. */
 async function createNewMatch({ name: matchName, visibility, options }) {
   try {
     const settings = validateGameOptions(options);
@@ -298,7 +284,6 @@ async function createNewMatch({ name: matchName, visibility, options }) {
     renderLobby();
   } catch (e) { show(e.message); }
 }
-/** Muestra la sala pendiente y comienza la comprobación de oponentes. */
 function renderLobby() {
   syncLanguageChrome();
   clearInterval(timerId);
@@ -312,7 +297,6 @@ function renderLobby() {
   clearInterval(lobbyTimerId);
   lobbyTimerId = setInterval(checkForOpponent, 2000);
 }
-/** Cancela una sala pendiente, contemplando la carrera con la unión de rival. */
 async function cancelWaitingMatch() {
   const match = currentMatch;
   clearInterval(lobbyTimerId);
@@ -343,7 +327,6 @@ async function cancelWaitingMatch() {
     renderHome();
   }
 }
-/** Comprueba si la sala pendiente recibió un rival o dejó de existir. */
 async function checkForOpponent() {
   if (!currentMatch || state?.status !== "waiting") return;
   try {
@@ -370,7 +353,6 @@ async function checkForOpponent() {
     if (message) message.textContent = notice;
   }
 }
-/** Valida y reclama una sala pendiente antes de entrar como segundo jugador. */
 async function joinPrivateMatch() {
   const field = document.querySelector("#private-code");
   const code = field.value.trim().toUpperCase();
@@ -388,7 +370,6 @@ async function joinPrivateMatch() {
     await joinMatch(row.id, row, code);
   } catch (e) { show(e.message); }
 }
-/** Valida y reclama una sala pública o una sala privada ya localizada por código. */
 async function joinMatch(id, preloadedRow = null, roomCode = null) {
   try {
     const row = preloadedRow || await db.fetchMatch(id, token());
@@ -419,7 +400,6 @@ async function joinMatch(id, preloadedRow = null, roomCode = null) {
     renderGame(2);
   } catch (e) { show(e.message); }
 }
-/** Dibuja el estado del juego y mantiene las suscripciones/timers activos. */
 function renderGame(player) {
   syncLanguageChrome();
   state = {
@@ -515,7 +495,6 @@ function renderGame(player) {
     if (turnTimer) turnTimer.textContent = `${Math.max(0, Math.ceil((state.turn_started_at + state.options.secondsPerTurn * 1000 - currentTime) / 1000))}s`;
   }, 250);
 }
-/** Pasa el turno al oponente cuando se agota el reloj individual. */
 async function passTimedTurn() {
   if (state?.status !== "playing" || state.options.mode !== "turns") return;
   const now = Date.now();
@@ -535,7 +514,6 @@ async function passTimedTurn() {
   }
   renderGame(currentPlayer);
 }
-/** Finaliza una partida una sola vez y sincroniza el resultado con Supabase. */
 async function finishMatch(reason, { keepalive = false, renderResult = true } = {}) {
   if (!currentMatch || state?.status !== "playing") return;
   const leftPlayer = reason === "player_left" ? currentPlayer : reason === "opponent_left" ? 3 - currentPlayer : null;
@@ -586,7 +564,6 @@ async function finishMatch(reason, { keepalive = false, renderResult = true } = 
     }
   }
 }
-/** Aplica un movimiento y sincroniza el estado remoto. */
 async function makeMove(player, index) {
   const move = applyMove(state, player, index);
   if (!move.ok) {
@@ -641,7 +618,6 @@ setInterval(() => { void validateSession(); }, 60_000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void validateSession();
 });
-/** Protege las partidas activas al navegar y solicita confirmación para salir. */
 function route() {
   const nextHash = location.hash || "#/";
   if (currentMatch && state?.status === "finished" && nextHash !== stableHash) {

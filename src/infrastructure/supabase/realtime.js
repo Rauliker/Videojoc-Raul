@@ -1,6 +1,5 @@
 import { isConfigured, key, url } from "./config.js";
 
-/** Gestiona las suscripciones WebSocket del lobby y las partidas. */
 export function subscribeToLobby(onChange, onSubscribed, accessToken = key) {
   if (!isConfigured()) return { close() {} };
   const wsUrl = url.replace("https://", "wss://").replace("http://", "ws://");
@@ -93,7 +92,6 @@ export function subscribeToLobby(onChange, onSubscribed, accessToken = key) {
   };
 }
 
-/** Abre un canal de estado y presencia para una partida concreta. */
 export function subscribeToMatch(matchId, onEvent, accessToken = key, presenceKey = "", player = null) {
   if (!isConfigured()) return { close() {} };
   const wsUrl = url.replace("https://", "wss://").replace("http://", "ws://");
@@ -128,7 +126,7 @@ export function subscribeToMatch(matchId, onEvent, accessToken = key, presenceKe
         const departed = Object.keys(msg.payload.leaves).filter(key => key !== presenceKey);
         if (departed.length) onEvent({ presenceLeave: true });
       }
-    } catch { /* Ignora tramas WebSocket malformadas. */ }
+    } catch {}
   });
   return {
     send(payload) {

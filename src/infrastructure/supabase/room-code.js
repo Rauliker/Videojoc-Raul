@@ -1,4 +1,3 @@
-/** Genera una clave aleatoria de 60 bits sin caracteres ambiguos. */
 export function createPrivateRoomCode() {
   const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   const bytes = new Uint8Array(12);
