@@ -1,32 +1,54 @@
 -- Ejecuta este SQL en Supabase > SQL Editor.
 create table if not exists public.matches (
-  id uuid primary key default gen_random_uuid(),
-  created_at timestamptz not null default now(),
-  host_name text not null,
-  match_name text not null default 'Partida',
-  visibility text not null default 'public' check (visibility in ('public','private')),
-  player1_id text,
-  player2_id text,
-  status text not null default 'waiting' check (status in ('waiting','playing','finished')),
-  finished_at timestamptz,
-  finish_reason text,
-  left_player integer,
-  state jsonb not null
+    id uuid primary key default gen_random_uuid (),
+    created_at timestamptz not null default now(),
+    host_name text not null,
+    match_name text not null default 'Partida',
+    visibility text not null default 'public' check (
+        visibility in ('public', 'private')
+    ),
+    player1_id text,
+    player2_id text,
+    status text not null default 'waiting' check (
+        status in (
+            'waiting',
+            'playing',
+            'finished'
+        )
+    ),
+    finished_at timestamptz,
+    finish_reason text,
+    left_player integer,
+    state jsonb not null
 );
 
 alter table public.matches add column if not exists player1_id text;
+
 alter table public.matches add column if not exists player2_id text;
-alter table public.matches add column if not exists match_name text not null default 'Partida';
-alter table public.matches add column if not exists visibility text not null default 'public' check (visibility in ('public','private'));
-alter table public.matches add column if not exists finished_at timestamptz;
-alter table public.matches add column if not exists finish_reason text;
-alter table public.matches add column if not exists left_player integer;
+
+alter table public.matches
+add column if not exists match_name text not null default 'Partida';
+
+alter table public.matches
+add column if not exists visibility text not null default 'public' check (
+    visibility in ('public', 'private')
+);
+
+alter table public.matches
+add column if not exists finished_at timestamptz;
+
+alter table public.matches
+add column if not exists finish_reason text;
+
+alter table public.matches
+add column if not exists left_player integer;
 
 -- El código privado se guarda por separado para que no aparezca en eventos Realtime.
 create table if not exists public.private_room_codes (
-  match_id uuid primary key references public.matches(id) on delete cascade,
-  room_code text not null unique
+    match_id uuid primary key references public.matches (id) on delete cascade,
+    room_code text not null unique
 );
+
 do $$
 begin
   if exists (
@@ -40,17 +62,31 @@ begin
   end if;
 end;
 $$;
-alter table public.private_room_codes add column if not exists room_code text;
-alter table public.private_room_codes alter column room_code set not null;
-alter table public.private_room_codes drop constraint if exists private_room_codes_code_hash_check;
-alter table public.private_room_codes drop constraint if exists private_room_codes_room_code_check;
+
 alter table public.private_room_codes
-  add constraint private_room_codes_room_code_check check (length(room_code) in (12, 64));
+add column if not exists room_code text;
+
+alter table public.private_room_codes
+alter column room_code
+set
+    not null;
+
+alter table public.private_room_codes
+drop constraint if exists private_room_codes_code_hash_check;
+
+alter table public.private_room_codes
+drop constraint if exists private_room_codes_room_code_check;
+
+alter table public.private_room_codes
+add constraint private_room_codes_room_code_check check (length(room_code) in (12, 64));
+
 alter table public.private_room_codes enable row level security;
+
 revoke all on public.private_room_codes from anon, authenticated;
 
 -- Crea la sala privada y su código en una sola operación.
-drop function if exists public.create_private_match(text, text, text, jsonb, text);
+drop function if exists public.create_private_match (text, text, text, jsonb, text);
+
 create function public.create_private_match(
   p_host_name text,
   p_match_name text,
@@ -80,8 +116,10 @@ end;
 $$;
 
 -- Recupera una sala por su UUID, que solo reciben sus participantes.
-drop function if exists public.fetch_match_by_id(uuid);
-drop function if exists public.fetch_match_by_id(uuid, text);
+drop function if exists public.fetch_match_by_id (uuid);
+
+drop function if exists public.fetch_match_by_id (uuid, text);
+
 create function public.fetch_match_by_id(p_match_id uuid, p_room_code text default null)
 returns setof public.matches
 language sql
@@ -98,7 +136,8 @@ as $$
 $$;
 
 -- Permite localizar una sala privada mediante su código de acceso.
-drop function if exists public.find_private_match(text);
+drop function if exists public.find_private_match (text);
+
 create function public.find_private_match(p_room_code text)
 returns setof public.matches
 language sql
@@ -115,8 +154,10 @@ as $$
 $$;
 
 -- Reclama una sala privada de forma atómica solo si sigue esperando rival.
-drop function if exists public.claim_private_match(uuid, jsonb, text);
-drop function if exists public.claim_private_match(uuid, jsonb, text, text);
+drop function if exists public.claim_private_match (uuid, jsonb, text);
+
+drop function if exists public.claim_private_match (uuid, jsonb, text, text);
+
 create function public.claim_private_match(
   p_match_id uuid,
   p_state jsonb,
@@ -146,7 +187,8 @@ end;
 $$;
 
 -- Actualiza el estado de una partida y aplica una única celda al JSONB del tablero.
-drop function if exists public.update_match_state(uuid, jsonb, integer, jsonb);
+drop function if exists public.update_match_state (uuid, jsonb, integer, jsonb);
+
 create function public.update_match_state(
   p_match_id uuid,
   p_state jsonb,
@@ -198,28 +240,64 @@ begin
 end;
 $$;
 
-revoke all on function public.create_private_match(text, text, text, jsonb, text) from public;
-revoke all on function public.fetch_match_by_id(uuid, text) from public;
-revoke all on function public.find_private_match(text) from public;
-revoke all on function public.claim_private_match(uuid, jsonb, text, text) from public;
-revoke all on function public.update_match_state(uuid, jsonb, integer, jsonb) from public;
-grant execute on function public.create_private_match(text, text, text, jsonb, text) to anon, authenticated;
-grant execute on function public.fetch_match_by_id(uuid, text) to anon, authenticated;
-grant execute on function public.find_private_match(text) to anon, authenticated;
-grant execute on function public.claim_private_match(uuid, jsonb, text, text) to anon, authenticated;
-grant execute on function public.update_match_state(uuid, jsonb, integer, jsonb) to anon, authenticated;
+revoke all on function public.create_private_match (text, text, text, jsonb, text)
+from public;
+
+revoke all on function public.fetch_match_by_id (uuid, text)
+from public;
+
+revoke all on function public.find_private_match (text) from public;
+
+revoke all on function public.claim_private_match (uuid, jsonb, text, text)
+from public;
+
+revoke all on function public.update_match_state (uuid, jsonb, integer, jsonb)
+from public;
+
+grant
+execute on function public.create_private_match (text, text, text, jsonb, text) to anon,
+authenticated;
+
+grant
+execute on function public.fetch_match_by_id (uuid, text) to anon,
+authenticated;
+
+grant
+execute on function public.find_private_match (text) to anon,
+authenticated;
+
+grant
+execute on function public.claim_private_match (uuid, jsonb, text, text) to anon,
+authenticated;
+
+grant
+execute on function public.update_match_state (uuid, jsonb, integer, jsonb) to anon,
+authenticated;
 
 alter table public.matches enable row level security;
 
 -- Prototipo de clase: permite leer y crear partidas sin el SDK.
 -- En producción, limita las escrituras y valida los movimientos en una función o servidor.
 drop policy if exists "matches are readable" on public.matches;
+
 drop policy if exists "matches are publicly readable" on public.matches;
+
 drop policy if exists "anyone can create matches" on public.matches;
+
 drop policy if exists "anyone can update matches" on public.matches;
-create policy "matches are publicly readable" on public.matches for select using (visibility = 'public');
-create policy "anyone can create matches" on public.matches for insert with check (true);
-create policy "anyone can update matches" on public.matches for update using (true) with check (true);
+
+create policy "matches are publicly readable" on public.matches for
+select using (visibility = 'public');
+
+create policy "anyone can create matches" on public.matches for
+insert
+with
+    check (true);
+
+create policy "anyone can update matches" on public.matches for
+update using (true)
+with
+    check (true);
 
 do $$
 begin
@@ -228,8 +306,11 @@ begin
     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'matches'
   ) then
     alter publication supabase_realtime add table public.matches;
-  end if;
+
+end if;
+
 end;
+
 $$;
 
 notify pgrst, 'reload schema';
