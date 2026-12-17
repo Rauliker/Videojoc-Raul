@@ -1,0 +1,645 @@
+import "../style.css";
+import {
+  DEFAULT_GAME_OPTIONS
+} from "../domain/game.js";
+import {
+  createInitialMatchState,
+  finishGameState,
+  getGameFinishReason,
+  getMatchWinner,
+  makeGameMove,
+  passGameTurn,
+  startMatchState,
+  validateMatchOptions
+} from "../application/game-use-cases.js";
+import { createMatchUseCase, joinMatchUseCase } from "../application/match-use-cases.js";
+import { createConfirmAction } from "./confirm-dialog.js";
+import { escapeHtml } from "./escape-html.js";
+import { renderGameView } from "./views/game.js";
+import { renderHistoryMatches, renderHistoryView } from "./views/history.js";
+import { renderHomeView } from "./views/home.js";
+import { renderLeaderboard } from "./views/leaderboard.js";
+import { renderLobbyView } from "./views/lobby.js";
+import { createMatchDialog } from "./create-match-dialog.js";
+import { applyStaticTranslations, getLocale, setLocale, t } from "./i18n.js";
+
+export function createApp(db) {
+
+const view = document.querySelector("#view");
+const userLabel = document.querySelector("#user-label");
+let session = JSON.parse(localStorage.getItem("nc_session") || "null");
+let currentMatch = null;
+let channel = null;
+let lobbyChannel = null;
+let lobbyChannelToken = null;
+let matchesRequestId = 0;
+let state = null;
+let timerId = null;
+let lobbyTimerId = null;
+let notice = "";
+let currentPlayer = 1;
+let currentRoomCode = null;
+let currentRoomAccessCode = null;
+let channelMatchId = null;
+let scorePulseUntil = 0;
+let sessionValidation = null;
+let stableHash = location.hash || "#/";
+const presenceKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+const confirmAction = createConfirmAction(view);
+const openCreateMatchDialog = createMatchDialog(view);
+const name = () => session?.user?.email?.split("@")[0] || t("Guest");
+const token = () => session?.access_token;
+function playerId() {
+  if (session?.user?.id) return session.user.id;
+  let guestId = localStorage.getItem("nc_guest_id");
+  if (!guestId) {
+    guestId = globalThis.crypto?.randomUUID?.() || `guest-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem("nc_guest_id", guestId);
+  }
+  return guestId;
+}
+
+function setSession(data) {
+  session = data;
+  localStorage.setItem("nc_session", JSON.stringify(data));
+  userLabel.textContent = name();
+  void validateSession();
+}
+function syncLanguageChrome() {
+  applyStaticTranslations();
+  document.querySelector("#language-select").value = getLocale();
+  userLabel.textContent = session ? name() : t("Guest mode");
+}
+function closeSession(message) {
+  localStorage.removeItem("nc_session");
+  session = null;
+  userLabel.textContent = t("Guest mode");
+  if (lobbyChannel) lobbyChannel.close();
+  lobbyChannel = null;
+  lobbyChannelToken = null;
+  show(message);
+}
+async function validateSession() {
+  if (!session?.access_token || !db.isConfigured() || sessionValidation) return sessionValidation;
+  let checkedSession = session;
+  sessionValidation = (async () => {
+    try {
+      if (checkedSession.expires_at && Date.now() >= checkedSession.expires_at * 1000
+        && !checkedSession.refresh_token) {
+        if (session === checkedSession) closeSession(t("Session expired. Please sign in again."));
+        return;
+      }
+      if (checkedSession.refresh_token && checkedSession.expires_at
+        && Date.now() >= checkedSession.expires_at * 1000 - 60_000) {
+        const refreshed = await db.refreshSession(checkedSession.refresh_token);
+        if (session !== checkedSession) return;
+        if (!refreshed?.access_token) {
+          closeSession(t("Session expired. Please sign in again."));
+          return;
+        }
+        setSession(refreshed);
+        checkedSession = refreshed;
+      }
+      let user = await db.getCurrentUser(checkedSession.access_token);
+      if (!user && checkedSession.refresh_token) {
+        const refreshed = await db.refreshSession(checkedSession.refresh_token);
+        if (session !== checkedSession) return;
+        if (refreshed?.access_token) {
+          setSession(refreshed);
+          checkedSession = refreshed;
+          user = await db.getCurrentUser(checkedSession.access_token);
+        }
+      }
+      if ((!user || (checkedSession.user?.id && user.id !== checkedSession.user.id)) && session === checkedSession) {
+        closeSession(t("Session closed because it is no longer valid."));
+      }
+    } catch (error) {
+      console.error("Could not validate the Supabase session:", error);
+    }
+  })();
+  try {
+    await sessionValidation;
+  } finally {
+    sessionValidation = null;
+  }
+}
+function render() {
+  if (currentMatch && ["playing", "finished"].includes(state?.status)) renderGame(currentPlayer);
+  else if (currentMatch && state?.status === "waiting") renderLobby();
+  else if (location.hash.startsWith("#/history")) renderHistory();
+  else renderHome();
+}
+function show(message) { notice = message; render(); }
+function resetHome() {
+  currentMatch = null;
+  state = null;
+  notice = "";
+  currentRoomCode = null;
+  currentRoomAccessCode = null;
+  if (channel) channel.close();
+  channel = null;
+  channelMatchId = null;
+  clearInterval(timerId);
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = null;
+  stableHash = "#/";
+  location.hash = "/";
+  renderHome();
+}
+const leaveConfirmation = () => ({
+title: t("Leave the match?"),
+message: t("The match will end for both players and the current result will be saved."),
+confirmText: t("Leave and finish"),
+danger: true
+});
+function renderHome() {
+  syncLanguageChrome();
+  view.innerHTML = renderHomeView({ notice, session, name: name() });
+  document.querySelector("#create").onclick = requestCreateMatch;
+  document.querySelector("#join-private").onclick = joinPrivateMatch;
+  document.querySelector("#refresh").onclick = refreshHomeData;
+  document.querySelector("#logout")?.addEventListener("click", () => closeSession(t("Session closed.")));
+  document.querySelector("#login")?.addEventListener("click", () => auth("login"));
+  document.querySelector("#register")?.addEventListener("click", () => auth("register"));
+  if (db.isConfigured()) {
+    if (lobbyChannel && lobbyChannelToken !== (token() || "")) {
+      lobbyChannel.close();
+      lobbyChannel = null;
+    }
+    if (!lobbyChannel) {
+      lobbyChannelToken = token() || "";
+      lobbyChannel = db.subscribeToLobby(loadMatches, loadMatches, token());
+    }
+  }
+  loadMatches();
+  loadLeaderboard();
+}
+function refreshHomeData() {
+  void loadMatches();
+  void loadLeaderboard();
+}
+async function auth(kind) {
+  try {
+    const email = document.querySelector("#email").value.trim();
+    const password = document.querySelector("#password").value;
+    const result = kind === "login" ? await db.signIn(email, password) : await db.signUp(email, password);
+    if (result.access_token) setSession(result);
+    show(kind === "login"
+      ? t("Signed in.")
+      : result.access_token
+        ? t("Registration successful and signed in.")
+        : t("Registration successful. Check your email to confirm your account, then sign in."));
+  } catch (e) { show(e.message); }
+}
+async function loadLeaderboard() {
+  const ranking = document.querySelector("#leaderboard");
+  if (!ranking) return;
+  if (!db.isConfigured()) {
+    ranking.innerHTML = `<div class="empty">${t("Configure Supabase to show the online ranking.")}</div>`;
+    return;
+  }
+  try {
+    const matches = await db.listPublicFinishedMatches();
+    ranking.innerHTML = renderLeaderboard(matches, getMatchWinner);
+  } catch (error) {
+    ranking.innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+async function loadMatches() {
+  const requestId = ++matchesRequestId;
+  const list = document.querySelector("#matches");
+  if (!list) return;
+  if (!db.isConfigured()) {
+    list.innerHTML = `<div class="empty">${t("Configure Supabase to see online matches.")}</div>`;
+    return;
+  }
+  try {
+    const matches = await db.listWaitingMatches();
+    if (requestId !== matchesRequestId) return;
+    const dateLocale = getLocale() === "va" ? "ca-ES" : getLocale();
+    list.innerHTML = matches.length ? matches.map(m => `<div class="match"><span><b>${escapeHtml(m.match_name || t("Match"))}</b><br>${escapeHtml(m.host_name || t("A player"))} · ${new Date(m.created_at).toLocaleTimeString(dateLocale)}</span><button data-join="${escapeHtml(m.id)}">${t("Join")}</button></div>`).join("") : `<div class="empty">${t("No public matches are waiting.")}</div>`;
+    list.querySelectorAll("[data-join]").forEach(b => b.onclick = () => confirmAction({
+      title: t("Join this match?"),
+      message: t("Joining starts the match and there is room for only two players."),
+      confirmText: t("Join me")
+    }, () => joinMatch(b.dataset.join)));
+  } catch (e) {
+    if (requestId === matchesRequestId) list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
+  }
+}
+function renderHistory() {
+  syncLanguageChrome();
+  view.innerHTML = renderHistoryView(notice);
+  document.querySelector("#history-refresh").onclick = loadHistory;
+  loadHistory();
+}
+async function loadHistory() {
+  const list = document.querySelector("#history-list");
+  if (!list) return;
+  if (!db.isConfigured()) {
+    list.innerHTML = `<div class="empty">${t("Configure Supabase to see online matches.")}</div>`;
+    return;
+  }
+  try {
+    const matches = await db.listFinishedMatches(playerId(), token());
+    list.innerHTML = renderHistoryMatches(matches, playerId(), getMatchWinner);
+  } catch (e) {
+    list.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
+  }
+}
+async function requestCreateMatch() {
+  const setup = await openCreateMatchDialog({ creatorName: name() });
+  if (setup) await createNewMatch(setup);
+}
+async function createNewMatch({ name: matchName, visibility, options }) {
+  try {
+    const settings = validateMatchOptions(options);
+    if (!matchName.trim()) throw new Error(t("Write a match name."));
+    if (!db.isConfigured()) {
+      throw new Error(t("Configure Supabase to create online matches."));
+    }
+    const now = Date.now();
+    const initial = createInitialMatchState({
+      matchName,
+      hostName: name(),
+      hostPlayerName: name(),
+      waitingName: t("Waiting for a rival..."),
+      options: settings
+    });
+    const roomCode = visibility === "private" ? db.createPrivateRoomCode() : null;
+    const newMatch = {
+      host_name: name(),
+      match_name: matchName,
+      visibility,
+      player1_id: playerId(),
+      status: "waiting",
+      state: initial
+    };
+    const row = await createMatchUseCase(db, { match: newMatch, roomCode, token: token() });
+    currentMatch = { id: row.id, ...initial, status: "waiting", visibility };
+    currentRoomCode = roomCode;
+    currentRoomAccessCode = roomCode;
+    state = currentMatch;
+    currentPlayer = 1;
+    notice = t("Match created. Waiting for a rival...");
+    renderLobby();
+  } catch (e) { show(e.message); }
+}
+function renderLobby() {
+  syncLanguageChrome();
+  clearInterval(timerId);
+  view.innerHTML = renderLobbyView({ notice, match: currentMatch, roomCode: currentRoomCode });
+  document.querySelector("#back").onclick = () => confirmAction({
+    title: t("Cancel the match?"),
+    message: t("The room will close and disappear from the available matches."),
+    confirmText: t("Cancel match"),
+    danger: true
+  }, cancelWaitingMatch);
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = setInterval(checkForOpponent, 2000);
+}
+async function cancelWaitingMatch() {
+  const match = currentMatch;
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = null;
+  let errorMessage = "";
+  if (match) {
+    try {
+      const saved = await db.finishMatch(match.id, {
+        ...state, status: "finished", finish_reason: "host_left", left_player: 1, finished_at: Date.now()
+      }, token(), { expectedStatus: "waiting" });
+      if (!saved) {
+        const row = await db.fetchMatch(match.id, token(), currentRoomAccessCode);
+        if (row?.status === "playing" && row.state?.status === "playing") {
+          currentMatch = { id: row.id, ...row.state, match_name: row.match_name || row.state.match_name, visibility: row.visibility };
+          state = currentMatch;
+          currentPlayer = 1;
+          await finishMatch("player_left");
+          return;
+        }
+      }
+    } catch (e) {
+      errorMessage = e.message;
+    }
+  }
+  resetHome();
+  if (errorMessage) {
+    notice = errorMessage;
+    renderHome();
+  }
+}
+async function checkForOpponent() {
+  if (!currentMatch || state?.status !== "waiting") return;
+  try {
+    const row = await db.fetchMatch(currentMatch.id, token(), currentRoomAccessCode);
+    if (!row) {
+      clearInterval(lobbyTimerId);
+      lobbyTimerId = null;
+      currentMatch = null;
+      state = null;
+      show(t("This match no longer exists."));
+      return;
+    }
+    if (["playing", "finished"].includes(row.state?.status)) {
+      clearInterval(lobbyTimerId);
+      lobbyTimerId = null;
+      currentMatch = { id: row.id, ...row.state, match_name: row.match_name || row.state.match_name, visibility: row.visibility };
+      state = currentMatch;
+      notice = "";
+      renderGame(1);
+    }
+  } catch (e) {
+    notice = e.message;
+    const message = view.querySelector(".notice");
+    if (message) message.textContent = notice;
+  }
+}
+async function joinPrivateMatch() {
+  const field = document.querySelector("#private-code");
+  const code = field.value.trim().toUpperCase();
+  if (!db.isConfigured()) {
+    show(t("Private matches require Supabase configuration."));
+    return;
+  }
+  if (!/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{12}$/.test(code)) {
+    show(t("Enter the 12-character private code."));
+    return;
+  }
+  try {
+    const row = await db.findPrivateMatch(code, token());
+    if (!row) throw new Error(t("A match is no longer available with that code."));
+    await joinMatch(row.id, row, code);
+  } catch (e) { show(e.message); }
+}
+async function joinMatch(id, preloadedRow = null, roomCode = null) {
+  try {
+    const row = preloadedRow || await db.fetchMatch(id, token());
+    if (!row) throw new Error(t("This match no longer exists."));
+    if (row.status !== "waiting" || row.state?.status !== "waiting") throw new Error(t("This match already has a rival."));
+    let match = { id: row.id, ...row.state };
+    match.options = validateMatchOptions(match.options || DEFAULT_GAME_OPTIONS);
+    match.match_name = row.match_name || match.match_name || t("Match");
+    match.visibility = row.visibility || "public";
+    match = startMatchState(match, name());
+    const claimed = await joinMatchUseCase(db, {
+      id,
+      preloadedRow: row,
+      roomCode,
+      state: match,
+      token: token(),
+      playerId: playerId()
+    });
+    if (!claimed) throw new Error(t("The match already has a rival or has finished."));
+    currentMatch = match;
+    state = match;
+    currentPlayer = 2;
+    currentRoomCode = null;
+    currentRoomAccessCode = roomCode;
+    notice = "";
+    renderGame(2);
+  } catch (e) { show(e.message); }
+}
+function renderGame(player) {
+  syncLanguageChrome();
+  state = {
+    ...currentMatch,
+    options: validateMatchOptions(currentMatch.options || DEFAULT_GAME_OPTIONS),
+    moves: currentMatch.moves || { 1: 0, 2: 0 }
+  };
+  currentMatch = state;
+  const me = player;
+  currentPlayer = player;
+  clearInterval(lobbyTimerId);
+  lobbyTimerId = null;
+  const paint = () => {
+    const now = Date.now();
+    const gameLeft = Math.max(0, Math.ceil((state.ends_at - now) / 1000));
+    const turnLeft = state.options.mode === "turns"
+      ? Math.max(0, Math.ceil((state.turn_started_at + state.options.secondsPerTurn * 1000 - now) / 1000))
+      : gameLeft;
+    const finished = state.status === "finished";
+    const winner = finished ? state.winner : gameLeft === 0 ? getMatchWinner(state.scores) : null;
+    view.innerHTML = renderGameView({
+      state,
+      player: me,
+      notice,
+      winner,
+      secondsLeft: turnLeft,
+      gameSecondsLeft: gameLeft,
+      scorePulseUntil
+    });
+    document.querySelector("#back").onclick = finished ? resetHome : () => confirmAction(leaveConfirmation(), () => finishMatch("player_left"));
+    document.querySelector("#again")?.addEventListener("click", resetHome);
+    document.querySelectorAll("[data-cell]").forEach(button => button.onclick = () => makeMove(me, Number(button.dataset.cell)));
+  };
+  paint();
+  if (channel && channelMatchId !== currentMatch.id) {
+    channel.close();
+    channel = null;
+    channelMatchId = null;
+  }
+  if (state.status === "playing" && !channel) {
+    channelMatchId = currentMatch.id;
+    channel = db.subscribeToMatch(currentMatch.id, incoming => {
+      if (incoming?.state && incoming.state.version > state.version) scorePulseUntil = Date.now() + 600;
+      if (incoming?.presenceLeave && state?.status === "playing") {
+        finishMatch("opponent_left");
+      } else if (incoming?.state && incoming.state.status === "finished") {
+        state = incoming.state;
+        currentMatch = { ...currentMatch, ...incoming.state };
+        scorePulseUntil = Date.now() + 600;
+        notice = incoming.state.finish_reason === "time"
+          ? t("Time is up. Final result:")
+          : incoming.state.finish_reason === "board_full"
+            ? t("The board is full. Final result:")
+            : incoming.state.finish_reason === "turn_limit"
+              ? t("Maximum turns reached. Final result:")
+              : incoming.state.finish_reason === "moves_limit"
+                ? t("Both players reached their move limit. Final result:")
+                : t("The rival has left. Match finished.");
+        renderGame(currentPlayer);
+      } else if (incoming?.state && incoming.state.version > state.version) {
+        state = incoming.state;
+        currentMatch = { ...currentMatch, ...incoming.state };
+        notice = "";
+        const reason = getGameFinishReason(state);
+        if (reason) finishMatch(reason);
+        else renderGame(currentPlayer);
+      }
+    }, token(), presenceKey, currentPlayer);
+  }
+  if (state.status === "finished" && channel) {
+    channel.close();
+    channel = null;
+    channelMatchId = null;
+  }
+  clearInterval(timerId);
+  timerId = state.status === "finished" ? null : setInterval(() => {
+    if (state?.status !== "playing") return;
+    const reason = getGameFinishReason(state);
+    if (reason) {
+      clearInterval(timerId);
+      finishMatch(reason);
+      return;
+    }
+    if (state.options.mode === "turns"
+      && Date.now() >= state.turn_started_at + state.options.secondsPerTurn * 1000) {
+      passTimedTurn();
+      return;
+    }
+    const currentTime = Date.now();
+    const gameTimer = document.querySelector(".timer-game");
+    const turnTimer = document.querySelector(".timer-turn");
+    if (gameTimer) gameTimer.textContent = `${Math.max(0, Math.ceil((state.ends_at - currentTime) / 1000))}s`;
+    if (turnTimer) turnTimer.textContent = `${Math.max(0, Math.ceil((state.turn_started_at + state.options.secondsPerTurn * 1000 - currentTime) / 1000))}s`;
+  }, 250);
+}
+async function passTimedTurn() {
+  if (state?.status !== "playing" || state.options.mode !== "turns") return;
+  const now = Date.now();
+  const turn = passGameTurn(state, now);
+  if (!turn.ok) return;
+  state = turn.state;
+  currentMatch = state;
+  if (turn.finishReason) {
+    await finishMatch(turn.finishReason);
+    return;
+  }
+  channel?.send({ state });
+  try {
+    await db.updateMatch(currentMatch.id, { state }, token());
+  } catch (e) {
+    notice = e.message;
+  }
+  renderGame(currentPlayer);
+}
+async function finishMatch(reason, { keepalive = false, renderResult = true } = {}) {
+  if (!currentMatch || state?.status !== "playing") return;
+  const leftPlayer = reason === "player_left" ? currentPlayer : reason === "opponent_left" ? 3 - currentPlayer : null;
+  const finishedState = finishGameState(state, reason, leftPlayer);
+  state = currentMatch = finishedState;
+  if (channel) {
+    channel.send({ state: finishedState });
+    channel.close();
+    channel = null;
+    channelMatchId = null;
+  }
+  clearInterval(timerId);
+  if (renderResult) {
+    notice = reason === "time"
+      ? t("Time is up. Final result:")
+      : reason === "board_full"
+        ? t("The board is full. Final result:")
+        : reason === "turn_limit"
+          ? t("Maximum turns reached. Final result:")
+          : reason === "moves_limit"
+            ? t("Both players reached their move limit. Final result:")
+            : t("The match finished because a player left.");
+    renderGame(currentPlayer);
+  }
+  if (currentMatch) {
+    try {
+      const saved = await db.finishMatch(currentMatch.id, finishedState, token(), { keepalive });
+      if (!saved) {
+        const row = await db.fetchMatch(currentMatch.id, token(), currentRoomAccessCode);
+        if (row?.state?.status === "finished") {
+          state = currentMatch = { id: row.id, ...row.state };
+          if (renderResult) renderGame(currentPlayer);
+        } else {
+          notice = t("Could not save final match. Refresh and try again.");
+          if (renderResult) renderGame(currentPlayer);
+        }
+      }
+    } catch (e) {
+      notice = t("Could not save final match: {error}", { error: e.message });
+      if (renderResult) renderGame(currentPlayer);
+    }
+  }
+}
+async function makeMove(player, index) {
+  const move = makeGameMove(state, player, index);
+  if (!move.ok) {
+    if (move.reason === "turn-expired") await passTimedTurn();
+    else if (move.reason === "game-finished") await finishMatch(getGameFinishReason(state));
+    return;
+  }
+  notice = "";
+  state = move.state;
+  currentMatch = state;
+  let endReason = move.finishReason;
+  if (endReason) {
+    await finishMatch(endReason);
+    return;
+  }
+  channel?.send({ state });
+  try { await db.updateMatch(currentMatch.id, { state }, token(), state.board[index]); } catch (e) { notice = e.message; }
+  renderGame(player);
+}
+window.addEventListener("hashchange", route);
+window.addEventListener("beforeunload", event => {
+  if (["waiting", "playing"].includes(state?.status)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+window.addEventListener("pagehide", () => {
+  if (!currentMatch || !["waiting", "playing"].includes(state?.status)) return;
+  const expectedStatus = state.status;
+  const pageLeaveReason = expectedStatus === "waiting" ? "host_left" : "player_left";
+  const leftPlayer = expectedStatus === "waiting" ? 1 : currentPlayer;
+  const finishedState = finishGameState(state, pageLeaveReason, leftPlayer);
+  channel?.send({ state: finishedState });
+  if (currentMatch) {
+    db.finishMatch(currentMatch.id, finishedState, token(), { expectedStatus, keepalive: true })
+      .catch(error => console.error("No s'ha pogut finalitzar la partida en sortir:", error));
+  }
+});
+document.querySelector("#language-select").value = getLocale();
+document.querySelector("#language-select").addEventListener("change", event => {
+  setLocale(event.target.value);
+  render();
+});
+syncLanguageChrome();
+void validateSession();
+setInterval(() => { void validateSession(); }, 60_000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void validateSession();
+});
+function route() {
+  const nextHash = location.hash || "#/";
+  if (currentMatch && state?.status === "finished" && nextHash !== stableHash) {
+    currentMatch = null;
+    state = null;
+    currentRoomCode = null;
+    currentRoomAccessCode = null;
+  }
+  if (currentMatch && ["waiting", "playing"].includes(state?.status) && nextHash !== stableHash) {
+    location.hash = stableHash;
+    const destination = nextHash.startsWith("#/history") ? "#/history" : nextHash;
+    confirmAction({
+      ...leaveConfirmation(),
+      message: state.status === "waiting"
+        ? t("The room you created will close if you leave now.")
+        : leaveConfirmation().message
+    }, async () => {
+      if (state.status === "waiting") await cancelWaitingMatch();
+      else {
+        await finishMatch("player_left");
+        resetHome();
+      }
+      if (destination === "#/play" || destination === "#/history") location.hash = destination;
+    });
+    return;
+  }
+  stableHash = nextHash;
+  if (nextHash.startsWith("#/play") && !currentMatch) {
+    requestCreateMatch();
+  } else if (!currentMatch) {
+    notice = "";
+    if (nextHash.startsWith("#/history")) renderHistory();
+    else renderHome();
+  }
+}
+userLabel.textContent = session ? name() : t("Guest mode");
+route();
+}

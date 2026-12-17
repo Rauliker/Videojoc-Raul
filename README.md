@@ -20,15 +20,18 @@ El código está organizado por responsabilidad:
 ```text
 src/
   domain/game.js                  Reglas puras del juego
+  application/                    Casos de uso y puertos de la aplicación
   infrastructure/supabase/       Adaptador REST y WebSocket de Supabase
   presentation/                   Plantillas y diálogos de configuración
-  main.js                         Composición de la aplicación y navegación
+  main.js                         Composición e inyección de dependencias
 supabase/schema.sql               Esquema y políticas de la base de datos
 ```
 
-El dominio no depende de la interfaz ni del servidor. La infraestructura expone
-operaciones de Supabase sin SDK, y las vistas reciben datos y generan HTML; el
-punto de entrada conecta esas capas y coordina las acciones del juego.
+El dominio contiene únicamente reglas puras y no depende de la interfaz ni del
+servidor. Los casos de uso de `application/` coordinan el dominio mediante
+puertos sin conocer implementaciones concretas. La infraestructura expone las
+operaciones de Supabase mediante `fetch` y WebSocket sin SDK. Las vistas reciben
+datos y generan HTML, mientras `main.js` conecta la aplicación con sus adaptadores.
 La página principal incluye un ranking de los diez primeros jugadores, calculado
 por victorias y desempate por puntos entre las 500 partidas públicas finalizadas
 más recientes, además de la lista de salas que esperan rival.
