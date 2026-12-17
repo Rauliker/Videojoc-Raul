@@ -5,8 +5,12 @@ import {
 } from "./game.js";
 
 function makeState(options = {}, overrides = {}) {
+  const board = createBoard(4, () => 0).map(cell => ({ ...cell, owner: 0 }));
+  board[0].owner = 1;
+  board[15].owner = 2;
+
   return {
-    board: createBoard(4, () => 0),
+    board,
     scores: { 1: 0, 2: 0 },
     moves: { 1: 0, 2: 0 },
     options: validateGameOptions({ gridSize: 4, ...options }),
@@ -21,25 +25,25 @@ function makeState(options = {}, overrides = {}) {
 }
 
 describe("game logic", () => {
-  it("creates an 8x8 board with valid values and a random starting corner pair", () => {
+  it("creates an 8x8 board with valid values and random starting cells", () => {
     const board = createBoard(() => 0.5);
     expect(board).toHaveLength(64);
     expect(board.every(c => c.value === 3)).toBe(true);
-    expect(board[56].owner).toBe(1);
-    expect(board[7].owner).toBe(2);
+    expect(board[32].owner).toBe(1);
+    expect(board[31].owner).toBe(2);
   });
-  it("places the starting players in a random diagonal corner pair", () => {
+  it("places the starting players in two distinct random cells", () => {
     const cases = [
-      [0, 0, 63],
-      [0.25, 7, 56],
-      [0.5, 56, 7],
-      [0.999, 63, 0]
+      [0, 0, 1],
+      [0.25, 16, 15],
+      [0.5, 32, 31],
+      [0.999, 63, 62]
     ];
 
-    for (const [randomValue, player1Corner, player2Corner] of cases) {
+    for (const [randomValue, player1Cell, player2Cell] of cases) {
       const board = createBoard(8, () => randomValue);
-      expect(board[player1Corner].owner).toBe(1);
-      expect(board[player2Corner].owner).toBe(2);
+      expect(board[player1Cell].owner).toBe(1);
+      expect(board[player2Cell].owner).toBe(2);
       expect(board.filter(cell => cell.owner !== 0)).toHaveLength(2);
     }
   });
@@ -47,7 +51,7 @@ describe("game logic", () => {
     const board = createBoard(4, () => 0);
     expect(board).toHaveLength(16);
     expect(board[0].owner).toBe(1);
-    expect(board[15].owner).toBe(2);
+    expect(board[1].owner).toBe(2);
   });
   it("returns only orthogonal neighbours and handles edges", () => {
     expect(neighbours(0)).toEqual([8, 1]);
@@ -57,20 +61,20 @@ describe("game logic", () => {
   });
   it("allows capture only of empty adjacent cells", () => {
     const board = createBoard(() => 0);
-    expect(canCapture(board, 1, 1)).toBe(true);
+    expect(canCapture(board, 1, 8)).toBe(true);
     expect(canCapture(board, 1, 2)).toBe(false);
     expect(canCapture(board, 1, 0)).toBe(false);
-    expect(canCapture(board, 7, 1)).toBe(false);
+    expect(canCapture(board, 7, 8)).toBe(false);
     expect(canCapture([], 1, 1)).toBe(false);
     expect(canCapture(Array.from({ length: 3 }, () => ({ owner: 0 })), 1, 1)).toBe(false);
   });
   it("captures a cell and awards its value", () => {
     const board = createBoard(() => 0);
-    const result = captureCell(board, 1, 1);
+    const result = captureCell(board, 1, 8);
     expect(result.ok).toBe(true);
     expect(result.points).toBe(1);
-    expect(result.board[1].owner).toBe(1);
-    expect(board[1].owner).toBe(0);
+    expect(result.board[8].owner).toBe(1);
+    expect(board[8].owner).toBe(0);
   });
   it("awards a two-point bonus when two friendly cells touch", () => {
     const board = createBoard(() => 0);
@@ -151,7 +155,7 @@ describe("game logic", () => {
     expect(applyMove({ ...timed, status: "finished" }, 1, 1, 2000).reason).toBe("game-not-active");
     expect(applyMove({ ...timed, ends_at: 1500 }, 1, 1, 2000).reason).toBe("game-finished");
     expect(applyMove({ ...timed, moves: { 1: 1, 2: 0 } }, 1, 1, 2000).reason).toBe("move-limit");
-    expect(applyMove(timed, 1, 2, 2000).reason).toBe("invalid-move");
+    expect(applyMove(timed, 1, 9, 2000).reason).toBe("invalid-move");
     const legacy = makeState({}, { options: undefined, moves: undefined });
     expect(getFinishReason({ ...legacy, moves: undefined }, 2000)).toBeNull();
     expect(applyMove(legacy, 1, 1, 2000).state.moves[1]).toBe(1);
